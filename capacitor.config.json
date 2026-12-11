@@ -1,0 +1,18 @@
+{
+  "appId": "com.e2.mizanity",
+  "appName": "Mizanity By E2",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "url": "https://ehabcostcontroller.github.io/E2-MASROFATY/",
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "ehabcostcontroller.github.io",
+      "*.firebaseio.com",
+      "*.firebasedatabase.app",
+      "*.gstatic.com",
+      "cdnjs.cloudflare.com"
+    ]
+  }
+}
