@@ -26,3 +26,20 @@ body,button,input,select{font-family:var(--font)}
 .sync{position:fixed;top:8px;left:8px;z-index:50;display:none;align-items:center;gap:6px;padding:5px 12px;border-radius:99px;font-size:12px;font-weight:700;border:1px solid;box-shadow:0 6px 18px #0008;background:var(--card)}
 .sync.off{color:var(--gold);border-color:#f0b94a66}.sync.pend{color:var(--blu);border-color:#5aa9ff66}
 body.off main{padding-top:46px}
+
+/* ---------- بطاقة الملخص المجمعة: كل التفاصيل كاملة بدون قص وتتسع لأي عدد محافظ ---------- */
+.sumcard{background:linear-gradient(160deg,var(--card),var(--panel));border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin-bottom:14px;position:relative;overflow:hidden}
+.sumcard:before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--gold)}
+.sum-hero{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;padding:4px 0 10px;border-bottom:1px solid var(--line)}
+.sum-hero span{color:var(--mut);font-size:12px;font-weight:600}
+.sum-hero b{font-size:clamp(20px,6vw,26px);font-variant-numeric:tabular-nums;color:var(--gold);line-height:1.2}
+.sum-title{color:var(--mut);font-size:12px;font-weight:700;margin:12px 0 2px;padding-top:10px;border-top:1px solid var(--line)}
+.sum-grid{display:grid;grid-template-columns:1fr;column-gap:22px}
+@media(min-width:761px){.sum-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.sr{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:7px 0;border-bottom:1px dashed #22314f99;min-width:0}
+.sr .sl{flex:1 1 auto;min-width:0;color:var(--mut);font-size:12px;line-height:1.5;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.sr .sv{flex:0 0 auto;max-width:60%;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;direction:ltr;unicode-bidi:isolate;text-align:left;margin:0}
+.sr.wr .sl{color:var(--tx)}
+.sr.wr:before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--blu);align-self:center;order:-1}
+.sr:last-child{border-bottom:0}
+@media(min-width:761px){.sr:nth-last-child(2):nth-child(odd){border-bottom:0}}
