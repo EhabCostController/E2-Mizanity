@@ -743,15 +743,22 @@ function homeHTML(){
   let left=dim; if(now.getFullYear()===y&&now.getMonth()+1===mm)left=dim-now.getDate()+1;
   const avg=o&&left>0?cashTot/left:null;
   const K=Math.max(5,Object.values(R).filter(r=>r.active||r.book).length);
-  const cards=`<div class="cards one" style="--k:${K}">
-   <div class="c hero"><span>إجمالي الأرصدة النقدية المتاحة</span><b>${fcard(cashTot)}</b></div>
-   <div class="c"><span>إجمالي الديون المستحقة عليك</span><b class="neg">${fcard(Object.values(R).reduce((q,r)=>q+(r.kind==='debt'?r.book:0),0))}</b></div>
-   <div class="c"><span>صافي المركز المالي (النقدية − الديون)</span><b class="${cl(tot)}">${fcard(tot)}</b></div>
-   <div class="c in"><span>دخل الشهر</span><b class="pos">${fcard(inc)}</b></div>
-   <div class="c out"><span>المصروفات</span><b class="neg">${fcard(exp)}</b></div>
-   <div class="c net"><span>الصافي</span><b class="${cl(inc-exp)}">${fcard(inc-exp)}</b></div>
-   <div class="c"><span>الصرف اليومي المتبقي</span><b>${avg===null?'—':fcard(avg)}</b></div></div>
-   <div class="sec">أرصدة المحافظ والمديونيات</div><div class="cards one" style="--k:${K}">${Object.entries(R).filter(([,r])=>r.active||r.book).map(([,r])=>`<div class="c wc"><span>${r.kind==='debt'?'دين مستحق عليك: ':''}${esc(r.name)}</span><b class="${r.kind==='debt'?'neg':cl(r.book)}">${fcard(r.book)}</b></div>`).join('')}</div>`;
+  const debtTot=Object.values(R).reduce((q,r)=>q+(r.kind==='debt'?r.book:0),0);
+  const row=(label,val,cls='',extra='')=>`<div class="sr ${extra}"><span class="sl">${label}</span><b class="sv ${cls}">${val}</b></div>`;
+  const walletRows=Object.entries(R).filter(([,r])=>r.active||r.book).map(([,r])=>row((r.kind==='debt'?'دين مستحق عليك: ':'')+esc(r.name),fcard(r.book),r.kind==='debt'?'neg':cl(r.book),'wr')).join('');
+  const cards=`<div class="sumcard">
+   <div class="sum-hero"><span>إجمالي الأرصدة النقدية المتاحة</span><b>${fcard(cashTot)}</b></div>
+   <div class="sum-grid">
+    ${row('إجمالي الديون المستحقة عليك',fcard(debtTot),'neg')}
+    ${row('صافي المركز المالي (النقدية − الديون)',fcard(tot),cl(tot))}
+    ${row('دخل الشهر',fcard(inc),'pos')}
+    ${row('المصروفات',fcard(exp),'neg')}
+    ${row('الصافي',fcard(inc-exp),cl(inc-exp))}
+    ${row('الصرف اليومي المتبقي',avg===null?'—':fcard(avg))}
+   </div>
+   <div class="sum-title">أرصدة المحافظ والمديونيات</div>
+   <div class="sum-grid">${walletRows||'<div class="sr"><span class="sl">لا توجد محافظ</span></div>'}</div>
+  </div>`;
   const e=editId?L.find(t=>t.id===editId):null, act=ws.filter(w=>w.active!==false);
   const dv=e?new Date(e.ts-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16):new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16);
   const wo=(sel,allowDebt=true,exclude='')=>act.filter(w=>(allowDebt||w.kind!=='debt')&&w.id!==exclude).map(w=>`<option value="${w.id}" ${sel===w.id?'selected':''}>${esc(w.name)}${w.kind==='debt'?' — مديونية':''}</option>`).join('');
