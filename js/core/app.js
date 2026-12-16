@@ -117,8 +117,8 @@ function start(k,p,t){
   U={uid:t||k};P={...p,key:k,as:t||null};D=cacheLoad(U.uid);{const ks=Object.keys(D.months||{}).sort();ym=ks.length?ks[ks.length-1]:null}view='home';replayOutbox();
   $('login-wrap').style.display='none';$('app').style.display='block';
   const ad=p.role==='admin',sp=!!t;
-  $('nu').style.display=ad&&!sp?'flex':'none';$('nr').style.display=ad?'flex':'none';$('ns').style.display=sp?'none':'flex';
-  $('nst').textContent=ad?'دعم المستخدمين':'طلب دعم';
+  $('nr').style.display=ad?'flex':'none';$('ns').style.display=sp?'none':'flex';
+  $('nst').textContent='الدعم والمستخدمون';
   const r=ref(),h=r.on('value',s=>{D=s.val()||{};cacheSave();
     const ks=Object.keys(D.months||{}).sort();
     if(!ym||!ks.includes(ym))ym=ks.length?ks[ks.length-1]:null;
@@ -127,7 +127,7 @@ function start(k,p,t){
   if(!sp){rs=ad?db.ref('support_requests'):db.ref('support_requests/'+k);
     h2=rs.on('value',s=>{SR=ad?(s.val()||{}):(s.val()?{[k]:s.val()}:{});
       const n=Object.values(SR).filter(x=>x.status==='open').length;
-      if(ad)$('nst').textContent='دعم المستخدمين'+(n?' ('+n+')':'');
+      if(ad)$('nst').textContent='الدعم والمستخدمون'+(n?' ('+n+')':'');
       if(view==='support')render()})}
   off=()=>{r.off('value',h);if(rs)rs.off('value',h2)};
   render();syncChip();
@@ -162,19 +162,19 @@ const nextYM = m => {let [y,n]=m.split('-').map(Number);n++;if(n>12){n=1;y++}ret
 function go(v){view=v;editId=null;render()}
 function render(){
   if(!U)return;
-  document.querySelectorAll('nav button[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===view));
+  const navV={periods:'wallets',users:'support'}[view]||view;document.querySelectorAll('nav button[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===navV));
   const m=$('main'),bn=P.as?`<div class="box" style="border-color:var(--gold);display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="flex:1">وضع الدعم: أنت تعدّل بيانات «${esc(U.uid)}» من حساب الأدمن</b><button class="pri" onclick="endSupport()">إنهاء الدعم والعودة</button></div>`:'';
   let h;
   if(view==='recycle'&&P.role!=='admin'){view='home';h=topBar()+homeHTML()}
-  else if(!ym&&['home','wallets','periods'].includes(view))h=setupHTML();
-  else if(view==='wallets')h=topBar()+walletsHTML();
+  else if(!ym&&['home','journal','wallets','periods'].includes(view))h=setupHTML();
+  else if(view==='wallets')h=topBar()+walletsHTML()+periodsHTML();
   else if(view==='periods')h=periodsHTML();
   else if(view==='recycle')h=recycleHTML();
   else if(view==='users')h=usersHTML();
-  else if(view==='support')h=supportHTML();
+  else if(view==='support')h=supportHTML()+(P.role==='admin'&&!P.as?usersHTML():'');
   else h=topBar()+homeHTML();
   m.innerHTML=bn+h;
-  if(view==='users')loadUsers();if(view==='home'){drawCharts();fhint()}
+  if((view==='users'||view==='support')&&P.role==='admin'&&!P.as&&$('ul'))loadUsers();if(view==='home'||view==='journal'){drawCharts();fhint()}
 }
 function setupHTML(){
   const d=new Date(),def=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
@@ -220,6 +220,7 @@ function txTypeChanged(){
   if(keep&&choices.some(w=>w.id===old))fw.value=old;
   $('tow').style.display=t==='transfer'?'':'none';
   $('fwl').textContent=t==='transfer'?'الحساب / من':'المحفظة النقدية';
+  $('fsalw').style.display=t==='income'?'':'none';$('fcatw').style.display=t==='expense'?'':'none';salToggle();
   updateTransferOptions();fhint();
 }
 function updateTransferOptions(){
@@ -251,6 +252,17 @@ async function saveTx(){
   }
   const old=editId?txs(ym).find(x=>x.id===editId):null;
   if(editId&&!old)return toast('الحركة المطلوب تعديلها لم تعد موجودة');
+  if(t==='expense'){const c=$('fcat')?.value;if(c&&D.months?.[ym]?.cats?.[c])o.cat=c}
+  if(t==='income'&&$('fsal')?.checked){
+    const cats=allocCats(D,ym);
+    if(!cats.length)return toast('أضف مخصصات هذا الشهر من الإعدادات أولاً');
+    if(txs(ym).some(x=>x.salary&&x.id!==editId))return toast('قيد «نزول المرتب» مسجل لهذا الشهر؛ عدّله بدل إضافة آخر');
+    const split={};
+    for(const c of cats){const v=Math.round((parseFloat($('fs_'+c.id)?.value)||0)*100)/100;if(v<0)return toast('حصة «'+c.name+'» لا يمكن أن تكون سالبة');split[c.id]=v}
+    const diff=Math.round((a-splitSum(split))*100)/100;
+    if(Math.abs(diff)>0.005)return toast('مجموع الحصص '+fm(splitSum(split))+(diff>0?' أقل من':' أكبر من')+' الراتب بمقدار '+fm(Math.abs(diff))+' — لم يُحفظ القيد');
+    o.salary=true;o.split=split;if(!o.desc)o.desc='نزول المرتب';
+  }
   const base=txs(ym).filter(x=>x.id!==editId),baseBalances=calc(ym,base);
   if(t==='expense'||(t==='transfer'&&!sourceDebt)){
     const available=baseBalances[o.wid]?.book??0;
@@ -312,12 +324,12 @@ function drawCharts(){
   if(e.length>6){const rest=e.slice(6).reduce((q,x)=>q+x[1],0);e=e.slice(0,6);e.push(['أخرى',rest])}
   if(e.length)mk('c2',{type:'doughnut',data:{labels:e.map(x=>x[0]),datasets:[{data:e.map(x=>x[1]),backgroundColor:PAL,borderColor:'#101a2d',borderWidth:3,hoverOffset:8}]},
     options:{responsive:true,maintainAspectRatio:false,cutout:'62%',plugins:{legend:{...leg,position:'bottom'},tooltip:tip},
-    onClick:(ev,els)=>{if(!els.length)return;const l=e[els[0].index][0];if(l==='أخرى')return;F.t='expense';F.q=l==='بدون بند'?'':l;setTimeout(()=>{render();goLed()},0)}}});
+    onClick:(ev,els)=>{if(!els.length)return;const l=e[els[0].index][0];if(l==='أخرى')return;F.t='expense';F.q=l==='بدون بند'?'':l;setTimeout(()=>{view='journal';render();goLed()},0)}}});
   else noData('c2');
   const w=Object.entries(R).filter(([,r])=>r.book>0);
   if(w.length)mk('c3',{type:'bar',data:{labels:w.map(([,r])=>r.name),datasets:[{label:'الرصيد',data:w.map(([,r])=>r.book),backgroundColor:w.map((_,i)=>PAL[i%PAL.length]),borderRadius:6}]},
     options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:tip},scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false}}},
-    onClick:(ev,els)=>{if(!els.length)return;F.w=w[els[0].index][0];setTimeout(()=>{render();goLed()},0)}}});
+    onClick:(ev,els)=>{if(!els.length)return;F.w=w[els[0].index][0];setTimeout(()=>{view='journal';render();goLed()},0)}}});
   else noData('c3');
 }
 
@@ -343,12 +355,27 @@ function walletsHTML(){
    <td><button class="dng" onclick="delWallet('${w.id}')">حذف</button></td></tr>`).join('')||'<tr><td colspan="4" style="color:var(--mut)">لا توجد حسابات. أضف أول حساب من الأعلى.</td></tr>'}</table></div>
   <p style="color:var(--mut);font-size:13px">حساب المديونية يسجل قيمة الدين المستحق عليك. التحويل إليه يقلل الدين، والتحويل منه يزيده. لا يمكن الصرف المباشر منه.</p>
   <p style="color:var(--mut);font-size:13px">الحذف متاح فقط للحساب الذي ليس عليه حركات ولا رصيد افتتاحي. غير ذلك استخدم «إخفاء».</p></div>
+  ${allocSettingsHTML()}
   <div class="box"><h3>الأرصدة الافتتاحية — ${ym}</h3>
   <div class="tw"><table><tr><th>الحساب</th><th>الرصيد الافتتاحي / الدين عند بداية الشهر</th></tr>
   ${ws.map(w=>`<tr><td>${esc(w.name)}${w.kind==='debt'?' <span class="pill variance">مديونية</span>':''}</td><td><input type="number" min="0" step="0.01" ${o?'':'disabled'} value="${op[w.id]||0}" onchange="setOpening('${w.id}',this.value)"></td></tr>`).join('')}</table></div>
   ${o?'':'<p style="color:var(--mut)">الشهر مغلق: الأرصدة الافتتاحية للقراءة فقط.</p>'}</div>`;
 }
 
+function allocSettingsHTML(){
+  const cs=allocCats(D,ym),o=canEditPeriod(ym),B=allocBalances(txs(ym),{});
+  return `<div class="box"><h3>مخصصات شهر ${ym}</h3><p style="color:var(--mut);font-size:13px">كل شهر له مخصصاته المستقلة (يبدأ بنسخة من أسماء الشهر السابق ثم تعدّلها). المخصصات مؤشرات فقط ولا تخصم من أرصدة المحافظ. تُدخل الحصص بالمبالغ في قيد «نزول المرتب». لا يُحذف مخصص عليه حصة أو مصروفات.</p>
+  ${o?`<div class="grid" style="margin-bottom:12px"><div><label>اسم مخصص جديد</label><input id="ncn"></div><button class="pri" onclick="addCat()">إضافة مخصص</button></div>`:''}
+  <div class="tw"><table><tr><th>المخصص</th><th>الحصة</th><th>المصروف</th><th></th></tr>${cs.map(c=>`<tr><td><input value="${esc(c.name)}" ${o?'':'disabled'} onchange="renameCat('${c.id}',this.value)"></td><td>${fm(B[c.id]?.share||0)}</td><td>${fm(B[c.id]?.spent||0)}</td><td>${o?`<button class="dng" onclick="delCat('${c.id}')">حذف</button>`:''}</td></tr>`).join('')||'<tr><td colspan="4" style="color:var(--mut)">لا مخصصات في هذا الشهر.</td></tr>'}</table></div></div>`;
+}
+async function addCat(){if(!canEditPeriod(ym))return toast('الفترة مغلقة');const n=$('ncn').value.trim();
+  if(!n)return toast('اكتب اسم المخصص');if(allocCats(D,ym).some(c=>c.name===n))return toast('هذا الاسم مستخدم في هذا الشهر');
+  await ref('months/'+ym+'/cats').push({name:n,order:Date.now()});render()}
+function renameCat(id,v){if(!canEditPeriod(ym))return render();v=v.trim();if(!v)return render();ref('months/'+ym+'/cats/'+id+'/name').set(v);toast('تم تعديل الاسم')}
+function delCat(id){if(!canEditPeriod(ym))return toast('الفترة مغلقة');
+  const u=txs(ym).some(t=>t.cat===id||(t.salary&&t.split&&(+t.split[id]||0)>0));
+  if(u)return toast('لا يمكن الحذف: عليه حصة أو مصروفات في هذا الشهر');
+  if(confirm('حذف هذا المخصص من شهر '+ym+' فقط؟'))ref('months/'+ym+'/cats/'+id).remove().then(render)}
 async function setOpening(id,value){
   if(!canEditPeriod(ym))return toast('لا يمكن تعديل رصيد هذه الفترة؛ يسمح للأدمن بأحدث فترة مغلقة فقط');
   if(!isOpen(ym))return toast('استخدم زر «تعديل الأرصدة» من صفحة الفترات لتسجيل فرق الأرصدة بأمان');
@@ -435,7 +462,8 @@ async function confirmClose(){
   up['months/'+ym+'/status']='closed';
   up['months/'+ym+'/closes/'+ref().push().key]={ts:closeAt,by:P.name+(P.as?' (دعم)':''),early,reason:why};
   up['months/'+ym+'/closedAt']=closeAt;up['months/'+ym+'/closing']=closing;
-  if(nxm)up['months/'+nx+'/opening']=opening;else up['months/'+nx]={status:'open',opening};
+  const cp={};Object.entries((D.months?.[ym]||{}).cats||{}).forEach(([k,c])=>cp[k]={name:c.name,order:c.order||0});
+  if(nxm){up['months/'+nx+'/opening']=opening;if(!nxm.cats&&Object.keys(cp).length)up['months/'+nx+'/cats']=cp}else up['months/'+nx]={status:'open',opening,...(Object.keys(cp).length?{cats:cp}:{})};
   try{await ref().update(up);ym=nx;$('modal').style.display='none';toast('تم إغلاق '+(Object.keys(closing).length)+' محفظة وترحيل الأرصدة إلى '+nx)}
   catch(err){cerr('تعذر تأكيد الإقفال من قاعدة البيانات؛ لم نعتبر العملية ناجحة.');console.error(err)}
 }
@@ -475,10 +503,10 @@ async function exportXLSX(){
 
     /* ---- Journal ---- */
     const J=wb.addWorksheet('Journal',{properties:{tabColor:{argb:GOLD}}});
-    frame(J,'ميزانيتي — دفتر اليومية',['التاريخ','الوقت','نوع الحركة','المحفظة / التحويل','المبلغ','الوصف / السبب','الرصيد التراكمي'],[13,11,17,28,15,36,18]);
+    frame(J,'ميزانيتي — دفتر اليومية',['التاريخ','الوقت','نوع الحركة','المحفظة / التحويل','المبلغ','الوصف / السبب','الرصيد التراكمي','المخصص'],[13,11,17,28,15,36,18,18]);
     let run=rd(Object.values(R).reduce((q,r)=>q+(r.kind==='debt'?-1:1)*(+r.open||0),0));
     const f0=ZEB;
-    cell(J,5,1,'',{fill:f0});cell(J,5,2,'',{fill:f0});cell(J,5,3,'رصيد افتتاحي',{bold:true,fill:f0});cell(J,5,4,'إجمالي الأرصدة الافتتاحية',{fill:f0});cell(J,5,5,'',{fill:f0});cell(J,5,6,'',{fill:f0});cell(J,5,7,run,{bold:true,fill:f0,fmt:NUM});
+    cell(J,5,1,'',{fill:f0});cell(J,5,2,'',{fill:f0});cell(J,5,3,'رصيد افتتاحي',{bold:true,fill:f0});cell(J,5,4,'إجمالي الأرصدة الافتتاحية',{fill:f0});cell(J,5,5,'',{fill:f0});cell(J,5,6,'',{fill:f0});cell(J,5,7,run,{bold:true,fill:f0,fmt:NUM});cell(J,5,8,'',{fill:f0});
     L.forEach((t,i)=>{
       const r=6+i,d=new Date(t.ts||Date.now()),amt=Number(t.amt)||0,z=i%2?ZEB:undefined,tc=TC[t.type]||[ 'FF1F2937','FFFFFFFF'];
       run=rd(run+(t.type==='income'?amt:t.type==='expense'?-amt:t.type==='variance'?(D.wallets?.[t.wid]?.kind==='debt'?-amt:amt):0));
@@ -488,11 +516,11 @@ async function exportXLSX(){
       cell(J,r,4,t.type==='transfer'?nm(t.wid)+' ← '+nm(t.to):nm(t.wid),{h:'right',fill:z});
       cell(J,r,5,amt,{bold:true,color:tc[0],fill:z,fmt:NUM});
       cell(J,r,6,t.desc||'',{h:'right',wrap:true,fill:z});
-      cell(J,r,7,run,{fill:z,fmt:NUM});
+      cell(J,r,7,run,{fill:z,fmt:NUM});cell(J,r,8,t.salary?'توزيع نزول المرتب':t.cat?((mo.cats||{})[t.cat]?.name||'مخصص محذوف'):'',{fill:z});
     });
     const a=6,b=Math.max(6,5+L.length),sr=6+L.length+1,TI=TYPES.income,TE=TYPES.expense;
     const inc=rd(L.filter(t=>t.type==='income').reduce((q,t)=>q+(+t.amt||0),0)),exp=rd(L.filter(t=>t.type==='expense').reduce((q,t)=>q+(+t.amt||0),0));
-    [['إجمالي الدخل',L.length?`SUMIF($C$${a}:$C$${b},"${TI}",$E$${a}:$E$${b})`:null,inc,GRN],['إجمالي المصروفات',L.length?`SUMIF($C$${a}:$C$${b},"${TE}",$E$${a}:$E$${b})`:null,exp,RED],['صافي الشهر (دخل − مصروف)',`E${sr}-E${sr+1}`,rd(inc-exp),BLU]].forEach(([lb,fm2,res,col],i)=>{
+    [['إجمالي الدخل',L.length?`SUMIF($C$${a}:$C$${b},"${TI}",$E$${a}:$E$${b})`:null,inc,GRN],['إجمالي المصروفات',L.length?`SUMIF($C$${a}:$C$${b},"${TE}",$E$${a}:$E$${b})`:null,exp,RED],['صافي الشهر (دخل − مصروف)',`E${sr}-E${sr+1}`,rd(inc-exp),BLU],['إجمالي التحويلات (خارج الدخل والمصروف)',L.length?`SUMIF($C$${a}:$C$${b},"${TYPES.transfer}",$E$${a}:$E$${b})`:null,rd(L.filter(t=>t.type==='transfer').reduce((q,t)=>q+(+t.amt||0),0)),BLU]].forEach(([lb,fm2,res,col],i)=>{
       J.mergeCells(sr+i,3,sr+i,4);cell(J,sr+i,3,lb,{bold:true,fill:'FFEEF2F8'});cell(J,sr+i,4,'',{fill:'FFEEF2F8'});
       cell(J,sr+i,5,fm2?{formula:fm2,result:res}:res,{bold:true,color:col,fmt:NUM,fill:'FFEEF2F8'});
     });
@@ -519,6 +547,15 @@ async function exportXLSX(){
     cell(C,tr,8,'',{fill:'FFE2E8F2'});
     for(let c=1;c<=9;c++)C.getCell(tr,c).border={...box,top:{style:'double',color:{argb:HEAD}}};
 
+    const AS=wb.addWorksheet('Allocations',{properties:{tabColor:{argb:AMB}}});
+    frame(AS,'ميزانيتي — المخصصات (مؤشرات لا أرصدة فعلية)',['المخصص','حصة نزول المرتب','المصروف المرتبط','رصيد المخصص','الحالة'],[26,18,18,18,14]);
+    const AB=allocBalances(L,{});allocCats(D,ym).forEach(c=>{if(!AB[c.id])AB[c.id]={share:0,spent:0,bal:0}});
+    const aids=Object.keys(AB),at=[0,0];
+    aids.forEach((id,i)=>{const r=5+i,b=AB[id],z=i%2?ZEB:undefined,bad=b.bal<-0.005;
+      cell(AS,r,1,(mo.cats||{})[id]?.name||'مخصص محذوف',{h:'right',bold:true,fill:z});cell(AS,r,2,b.share,{fill:z,fmt:NUM});cell(AS,r,3,b.spent,{fill:z,fmt:NUM});
+      cell(AS,r,4,{formula:`B${r}-C${r}`,result:b.bal},{bold:true,fill:z,fmt:NUM,color:bad?RED:GRN});cell(AS,r,5,bad?'عجز':'موجب',{bold:true,color:bad?RED:GRN,fill:z});at[0]+=b.share;at[1]+=b.spent});
+    if(aids.length){const t=5+aids.length,tf={bold:true,fill:'FFE2E8F2',fmt:NUM};cell(AS,t,1,'الإجمالي',{bold:true,fill:'FFE2E8F2',h:'right'});
+      cell(AS,t,2,{formula:`SUM(B5:B${t-1})`,result:rd(at[0])},tf);cell(AS,t,3,{formula:`SUM(C5:C${t-1})`,result:rd(at[1])},tf);cell(AS,t,4,{formula:`B${t}-C${t}`,result:rd(at[0]-at[1])},tf);cell(AS,t,5,'',{fill:'FFE2E8F2'})}
     const buf=await wb.xlsx.writeBuffer();
     await saveBlob(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'E2-Finance-'+ym+'.xlsx');
     toast('تم تصدير ملف Excel');
@@ -734,6 +771,17 @@ function chartsHTML(){return `<details class="chd" ${innerWidth>760?'open':''} o
  <div class="chb w2"><h4>الدخل والمصروف اليومي مع الرصيد التراكمي<small>مرّر على الأعمدة لعرض التفاصيل</small></h4><div class="cv"><canvas id="c1"></canvas></div></div>
  <div class="chb"><h4>توزيع المصروفات<small>اضغط على بند لتصفية الدفتر</small></h4><div class="cv"><canvas id="c2"></canvas></div></div>
  <div class="chb"><h4>أرصدة المحافظ والمديونيات<small>اضغط على حساب للتصفية</small></h4><div class="cv"><canvas id="c3"></canvas></div></div></div></details>`}
+function salToggle(){
+  const on=$('ft')?.value==='income'&&$('fsal')?.checked,bx=$('fsplit');if(!bx)return;bx.style.display=on?'':'none';
+  if(!on)return;let sum=0;allocCats(D,ym).forEach(c=>sum+=parseFloat($('fs_'+c.id)?.value)||0);
+  const d=Math.round(((parseFloat($('fa').value)||0)-sum)*100)/100,h=$('fsplh');
+  h.className='hint'+(Math.abs(d)>0.005?' bad':'');h.textContent=Math.abs(d)<0.005?'مجموع الحصص مطابق للراتب':'مجموع الحصص '+fm(sum)+' — الفرق '+fm(Math.abs(d))+(d>0?' (ناقص)':' (زائد)');
+}
+function allocHTML(L){
+  const B=allocBalances(L,{}),cs=allocCats(D,ym);cs.forEach(c=>{if(!B[c.id])B[c.id]={prev:0,share:0,spent:0,bal:0}});const ids=Object.keys(B);if(!ids.length)return '';
+  const nm=id=>esc(D.months?.[ym]?.cats?.[id]?.name||'مخصص محذوف'),neg=ids.filter(i=>B[i].bal<-0.005).length;
+  return `<div class="sum-title">المخصصات (ميزانيات لا أموال فعلية)${neg?` — <span class="neg">${neg} بعجز</span>`:''}</div><div class="tw"><table><tr><th>المخصص</th><th>حصة الراتب</th><th>المصروف</th><th>الرصيد</th></tr>${ids.map(i=>`<tr><td>${nm(i)}</td><td>${fm(B[i].share)}</td><td>${fm(B[i].spent)}</td><td class="${cl(B[i].bal)}"><b>${fm(B[i].bal)}</b> ${B[i].bal<-0.005?'عجز':'موجب'}</td></tr>`).join('')||'<tr><td colspan="4" style="color:var(--mut)">لا توزيع بعد: سجّل راتباً وفعّل «وزّعه على المخصصات».</td></tr>'}</table></div>`;
+}
 function homeHTML(){
   const R=calc(ym),o=canEditPeriod(ym),L=txs(ym),ws=wallets();
   let inc=0,exp=0,tot=0,cashTot=0;
@@ -756,6 +804,7 @@ function homeHTML(){
     ${row('الصافي',fcard(inc-exp),cl(inc-exp))}
     ${row('الصرف اليومي المتبقي',avg===null?'—':fcard(avg))}
    </div>
+   ${allocHTML(L)}
    <div class="sum-title">أرصدة المحافظ والمديونيات</div>
    <div class="sum-grid">${walletRows||'<div class="sr"><span class="sl">لا توجد محافظ</span></div>'}</div>
   </div>`;
@@ -771,10 +820,13 @@ function homeHTML(){
    <div id="tow" style="display:${initialType==='transfer'?'':'none'}"><label>إلى حساب</label><select id="fto">${initialType==='transfer'?wo(e&&e.to,!initialSourceDebt,e&&e.wid):''}</select></div>
    <div><label>المبلغ</label><input type="number" id="fa" min="0" step="0.01" inputmode="decimal" oninput="fhint()" value="${e?e.amt:''}"></div>
    <div style="grid-column:1/-1"><label>البند / السبب</label><input id="fx" value="${esc(e?e.desc:'')}"></div>
-   <div id="fav" class="hint"></div><button class="pri" onclick="saveTx()">${e?'حفظ التعديل':'إضافة'}</button>${e?'<button onclick="go(\'home\')">إلغاء</button>':''}</div></div>`:'';
+   <div id="fsalw" style="display:${initialType==='income'?'':'none'}"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="fsal" style="width:20px;height:20px" ${e&&e.salary?'checked':''} onchange="salToggle()"><span>قيد «نزول المرتب» — أدخل حصص المخصصات</span></label></div>
+   <div id="fsplit" style="grid-column:1/-1;display:${e&&e.salary?'':'none'}"><div class="grid">${allocCats(D,ym).map(c=>`<div><label>${esc(c.name)}</label><input type="number" min="0" step="0.01" inputmode="decimal" id="fs_${c.id}" value="${e&&e.split&&e.split[c.id]||''}" oninput="salToggle()"></div>`).join('')||'<div style="color:var(--mut)">لا مخصصات لهذا الشهر؛ أضفها من الإعدادات.</div>'}</div><div id="fsplh" class="hint"></div></div>
+   <div id="fcatw" style="display:${initialType==='expense'?'':'none'}"><label>المخصص (اختياري)</label><select id="fcat"><option value="">— بدون مخصص —</option>${allocCats(D,ym).map(c=>`<option value="${c.id}" ${e&&e.cat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+   <div id="fav" class="hint"></div><button class="pri" onclick="saveTx()">${e?'حفظ التعديل':'إضافة'}</button>${e?'<button onclick="go(\'journal\')">إلغاء</button>':''}</div></div>`:'';
   const qn=normTxt(F.q);
   const all=L.filter(t=>(!F.w||t.wid===F.w||t.to===F.w)&&(!F.t||t.type===F.t)&&(!qn||normTxt(t.desc).includes(qn))).reverse();
-  const rows=showAllTx?all:all.slice(0,15);
+  const rows=view==='home'?L.slice().reverse().slice(0,6):(showAllTx?all:all.slice(0,15));
   const nm=id=>esc((D.wallets||{})[id]?.name||'—');
   const filt=`<div class="grid" style="margin-bottom:10px">
    <select onchange="F.w=this.value;render()"><option value="">كل المحافظ</option>${ws.map(w=>`<option value="${w.id}" ${F.w===w.id?'selected':''}>${esc(w.name)}</option>`).join('')}</select>
@@ -785,10 +837,12 @@ function homeHTML(){
     <div class="ld"><div><small>المحفظة</small>${nm(t.wid)}${t.type==='transfer'?' ← '+nm(t.to):''}</div>
     <div><small>التاريخ والوقت</small>${new Date(t.ts).toLocaleString('ar-EG',{dateStyle:'medium',timeStyle:'short'})}</div>
     <div class="full"><small>البند / السبب</small>${esc(t.desc)||'—'}</div>
-    ${o&&t.type!=='variance'?`<div class="full act"><button onclick="editId='${t.id}';render();scrollTo(0,0)">تعديل</button><button class="dng" onclick="delTx('${t.id}')">حذف</button></div>`:''}</div></details>`}).join('')
+    ${o&&t.type!=='variance'?`<div class="full act"><button onclick="editId='${t.id}';view='journal';render();scrollTo(0,0)">تعديل</button><button class="dng" onclick="delTx('${t.id}')">حذف</button></div>`:''}</div></details>`}).join('')
     ||'<div class="empty" style="height:auto;padding:18px">لا توجد حركات مطابقة. أضف أول حركة من النموذج أعلاه.</div>';
   const more=all.length>rows.length?`<button class="more" onclick="showAllTx=true;render()">عرض المزيد (${all.length-rows.length})</button>`:'';
-  return cards+form+`<div class="box" id="led"><h3>دفتر اليومية <small style="color:var(--mut);font-weight:500;font-size:12px">— اضغط على أي حركة لعرض تفاصيلها</small></h3>${filt}${list}${more}</div>`+chartsHTML();
+  const LED=`<div class="box" id="led"><h3>دفتر اليومية <small style="color:var(--mut);font-weight:500;font-size:12px">— اضغط على أي حركة لعرض تفاصيلها</small></h3>${filt}${list}${more}</div>`;
+  if(view==='journal')return form+LED;
+  return cards+`<div class="box"><h3>آخر العمليات المالية</h3>${list}<button class="more" onclick="go('journal')">كل القيود في دفتر اليومية</button></div>`+chartsHTML();
 }
 
 if('serviceWorker' in navigator&&/^https?:/.test(location.protocol))navigator.serviceWorker.register('./sw.js').catch(()=>{});
