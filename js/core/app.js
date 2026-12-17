@@ -196,6 +196,9 @@ function topBar(){
   ${!o&&canReopen()?`<button class="dng" onclick="reopenMonth('${ym}')">إعادة فتح الشهر</button>`:''}
   ${o?'<button class="pri" onclick="openClose()">إغلاق الشهر ومطابقة الأرصدة</button>':''}</div>`;
 }
+const isDebtPay=t=>!!t&&t.type==='transfer'&&D.wallets?.[t.to]?.kind==='debt';
+function catToggle(){const b=$('fcatw');if(!b)return;const t=$('ft')?.value;b.style.display=(t==='expense'||(t==='transfer'&&D.wallets?.[$('fto')?.value]?.kind==='debt'))?'':'none';
+  const l=b.querySelector('label');if(l)l.textContent=t==='transfer'?'المخصص الذي يُحسب عليه سداد الدين (اختياري)':'المخصص (اختياري)'}
 function fhint(){
   const el=$('fav');if(!el||!ym)return;
   const t=$('ft').value,all=calc(ym,txs(ym).filter(x=>x.id!==editId)),r=all[$('fw').value],a=parseFloat($('fa').value)||0;
@@ -220,8 +223,8 @@ function txTypeChanged(){
   if(keep&&choices.some(w=>w.id===old))fw.value=old;
   $('tow').style.display=t==='transfer'?'':'none';
   $('fwl').textContent=t==='transfer'?'الحساب / من':'المحفظة النقدية';
-  $('fsalw').style.display=t==='income'?'':'none';$('fcatw').style.display=t==='expense'?'':'none';salToggle();
-  updateTransferOptions();fhint();
+  $('fsalw').style.display=t==='income'?'':'none';salToggle();
+  updateTransferOptions();catToggle();fhint();
 }
 function updateTransferOptions(){
   const t=$('ft')?.value,fw=$('fw'),to=$('fto');
@@ -230,6 +233,7 @@ function updateTransferOptions(){
   const choices=wallets().filter(w=>w.active!==false&&w.id!==fw.value&&!(src?.kind==='debt'&&w.kind==='debt'));
   to.innerHTML=choices.map(w=>`<option value="${w.id}">${esc(w.name)}${w.kind==='debt'?' — مديونية':''}</option>`).join('');
   if(choices.some(w=>w.id===old))to.value=old;
+  catToggle();
 }
 async function saveTx(){
   if(!canEditPeriod(ym))return toast('لا يمكن تعديل حركات هذه الفترة؛ يسمح للأدمن بتعديل أحدث فترة مغلقة فقط');
@@ -252,7 +256,7 @@ async function saveTx(){
   }
   const old=editId?txs(ym).find(x=>x.id===editId):null;
   if(editId&&!old)return toast('الحركة المطلوب تعديلها لم تعد موجودة');
-  if(t==='expense'){const c=$('fcat')?.value;if(c&&D.months?.[ym]?.cats?.[c])o.cat=c}
+  if(t==='expense'||(t==='transfer'&&D.wallets[o.to]?.kind==='debt')){const c=$('fcat')?.value;if(c&&D.months?.[ym]?.cats?.[c])o.cat=c}
   if(t==='income'&&$('fsal')?.checked){
     const cats=allocCats(D,ym);
     if(!cats.length)return toast('أضف مخصصات هذا الشهر من الإعدادات أولاً');
@@ -310,7 +314,7 @@ function drawCharts(){
   L.forEach(t=>{const d=Math.min(dim-1,Math.max(0,new Date(t.ts).getDate()-1)),a=+t.amt;
     if(t.type==='income'){inc[d]+=a;net[d]+=a}else if(t.type==='expense'){exp[d]+=a;net[d]-=a}else if(t.type==='variance')net[d]+=(D.wallets?.[t.wid]?.kind==='debt'?-a:a)});
   let run=Object.values(R).reduce((q,r)=>q+(r.kind==='debt'?-r.open:r.open),0);const cum=net.map(v=>run+=v);
-  const tip={rtl:true,textDirection:'rtl',callbacks:{label:c=>' '+(c.dataset.label||c.label)+': '+fm(c.parsed.y??c.parsed.x??c.parsed)}};
+  const tip={rtl:true,textDirection:'rtl',callbacks:{label:c=>' '+(c.dataset.label||c.label)+': '+fm(c.chart.options.indexAxis==='y'?c.parsed.x:(c.parsed.y??c.parsed))}};
   const leg={rtl:true,labels:{usePointStyle:true,boxWidth:8}};
   if(L.length)mk('c1',{type:'bar',data:{labels:inc.map((_,i)=>i+1),datasets:[
     {label:'دخل',data:inc,backgroundColor:'#2dd4a0',borderRadius:4,order:2},
@@ -319,13 +323,21 @@ function drawCharts(){
     options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:leg,tooltip:tip},
     scales:{x:{grid:{display:false},title:{display:true,text:'يوم الشهر'}},y:{beginAtZero:true,ticks:{maxTicksLimit:5}},y1:{position:'left',grid:{display:false},ticks:{maxTicksLimit:5}}}}});
   else noData('c1');
-  const mp={};L.filter(t=>t.type==='expense').forEach(t=>{const k=t.desc||'بدون بند';mp[k]=(mp[k]||0)+ +t.amt});
+  const mp={};L.filter(t=>t.type==='expense'||isDebtPay(t)).forEach(t=>{const k=t.desc||(isDebtPay(t)?'سداد دين':'بدون بند');mp[k]=(mp[k]||0)+ +t.amt});
   let e=Object.entries(mp).sort((a,b)=>b[1]-a[1]);
   if(e.length>6){const rest=e.slice(6).reduce((q,x)=>q+x[1],0);e=e.slice(0,6);e.push(['أخرى',rest])}
   if(e.length)mk('c2',{type:'doughnut',data:{labels:e.map(x=>x[0]),datasets:[{data:e.map(x=>x[1]),backgroundColor:PAL,borderColor:'#101a2d',borderWidth:3,hoverOffset:8}]},
     options:{responsive:true,maintainAspectRatio:false,cutout:'62%',plugins:{legend:{...leg,position:'bottom'},tooltip:tip},
     onClick:(ev,els)=>{if(!els.length)return;const l=e[els[0].index][0];if(l==='أخرى')return;F.t='expense';F.q=l==='بدون بند'?'':l;setTimeout(()=>{view='journal';render();goLed()},0)}}});
   else noData('c2');
+  const AB=allocBalances(L,{}),cs=allocCats(D,ym);cs.forEach(c=>{if(!AB[c.id])AB[c.id]={share:0,spent:0,bal:0}});
+  const aid=Object.keys(AB),anm=id=>D.months?.[ym]?.cats?.[id]?.name||'مخصص محذوف';
+  if(aid.length)mk('c4',{type:'bar',data:{labels:aid.map(anm),datasets:[
+    {label:'الحصة',data:aid.map(i=>AB[i].share),backgroundColor:'#2dd4a0',borderRadius:4},
+    {label:'المصروف',data:aid.map(i=>AB[i].spent),backgroundColor:'#ff6b7a',borderRadius:4}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:leg,tooltip:{...tip,callbacks:{...tip.callbacks,afterBody:it=>{const b=AB[aid[it[0].dataIndex]].bal;return 'الرصيد: '+fm(b)+(b<-0.005?' (عجز)':'')}}}},
+    scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false}}}}});
+  else noData('c4');
   const w=Object.entries(R).filter(([,r])=>r.book>0);
   if(w.length)mk('c3',{type:'bar',data:{labels:w.map(([,r])=>r.name),datasets:[{label:'الرصيد',data:w.map(([,r])=>r.book),backgroundColor:w.map((_,i)=>PAL[i%PAL.length]),borderRadius:6}]},
     options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:tip},scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false}}},
@@ -769,8 +781,9 @@ const tmShort=ts=>{const d=new Date(ts),t=d.toLocaleTimeString('ar-EG',{hour:'2-
   return d.toDateString()===new Date().toDateString()?t:d.toLocaleDateString('ar-EG',{day:'numeric',month:'short'})+' · '+t};
 function chartsHTML(){return `<details class="chd" ${innerWidth>760?'open':''} ontoggle="if(this.open)drawCharts()"><summary>الرسوم البيانية</summary><div class="charts">
  <div class="chb w2"><h4>الدخل والمصروف اليومي مع الرصيد التراكمي<small>مرّر على الأعمدة لعرض التفاصيل</small></h4><div class="cv"><canvas id="c1"></canvas></div></div>
- <div class="chb"><h4>توزيع المصروفات<small>اضغط على بند لتصفية الدفتر</small></h4><div class="cv"><canvas id="c2"></canvas></div></div>
- <div class="chb"><h4>أرصدة المحافظ والمديونيات<small>اضغط على حساب للتصفية</small></h4><div class="cv"><canvas id="c3"></canvas></div></div></div></details>`}
+ <div class="pair"><div class="chb"><h4>توزيع المصروفات<small>اضغط على بند لتصفية الدفتر</small></h4><div class="cv"><canvas id="c2"></canvas></div></div>
+ <div class="chb"><h4>المخصصات: الحصة والمصروف<small>أزرق = حصة · أحمر = مصروف</small></h4><div class="cv"><canvas id="c4"></canvas></div></div></div>
+ <div class="chb w2"><h4>أرصدة المحافظ والمديونيات<small>اضغط على حساب للتصفية</small></h4><div class="cv"><canvas id="c3"></canvas></div></div></div></details>`}
 function salToggle(){
   const on=$('ft')?.value==='income'&&$('fsal')?.checked,bx=$('fsplit');if(!bx)return;bx.style.display=on?'':'none';
   if(!on)return;let sum=0;allocCats(D,ym).forEach(c=>sum+=parseFloat($('fs_'+c.id)?.value)||0);
@@ -780,12 +793,12 @@ function salToggle(){
 function allocHTML(L){
   const B=allocBalances(L,{}),cs=allocCats(D,ym);cs.forEach(c=>{if(!B[c.id])B[c.id]={prev:0,share:0,spent:0,bal:0}});const ids=Object.keys(B);if(!ids.length)return '';
   const nm=id=>esc(D.months?.[ym]?.cats?.[id]?.name||'مخصص محذوف'),neg=ids.filter(i=>B[i].bal<-0.005).length;
-  return `<div class="sum-title">المخصصات (ميزانيات لا أموال فعلية)${neg?` — <span class="neg">${neg} بعجز</span>`:''}</div><div class="tw"><table><tr><th>المخصص</th><th>حصة الراتب</th><th>المصروف</th><th>الرصيد</th></tr>${ids.map(i=>`<tr><td>${nm(i)}</td><td>${fm(B[i].share)}</td><td>${fm(B[i].spent)}</td><td class="${cl(B[i].bal)}"><b>${fm(B[i].bal)}</b> ${B[i].bal<-0.005?'عجز':'موجب'}</td></tr>`).join('')||'<tr><td colspan="4" style="color:var(--mut)">لا توزيع بعد: سجّل راتباً وفعّل «وزّعه على المخصصات».</td></tr>'}</table></div>`;
+  return `<div class="sum-title" style="font-size:12.5px">المخصصات — مؤشرات${neg?` · <span class="neg">${neg} بعجز</span>`:''}</div><div class="sum-grid mini">${ids.map(i=>`<div class="sr"><span class="sl">${nm(i)}</span><b class="sv ${cl(B[i].bal)}">${fcard(B[i].bal)}</b></div>`).join('')}</div>`;
 }
 function homeHTML(){
   const R=calc(ym),o=canEditPeriod(ym),L=txs(ym),ws=wallets();
   let inc=0,exp=0,tot=0,cashTot=0;
-  L.forEach(t=>{if(t.type==='income')inc+=+t.amt;if(t.type==='expense')exp+=+t.amt});
+  let dpay=0;L.forEach(t=>{if(t.type==='income')inc+=+t.amt;if(t.type==='expense')exp+=+t.amt;if(isDebtPay(t))dpay+=+t.amt});
   Object.values(R).forEach(r=>{tot+=r.kind==='debt'?-r.book:r.book;if(r.kind!=='debt')cashTot+=r.book});
   const [y,mm]=ym.split('-').map(Number),dim=new Date(y,mm,0).getDate(),now=new Date();
   let left=dim; if(now.getFullYear()===y&&now.getMonth()+1===mm)left=dim-now.getDate()+1;
@@ -801,6 +814,7 @@ function homeHTML(){
     ${row('صافي المركز المالي (النقدية − الديون)',fcard(tot),cl(tot))}
     ${row('دخل الشهر',fcard(inc),'pos')}
     ${row('المصروفات',fcard(exp),'neg')}
+     ${dpay?row('سداد ديون (تحويل لمديونية)',fcard(dpay),'neg'):''}
     ${row('الصافي',fcard(inc-exp),cl(inc-exp))}
     ${row('الصرف اليومي المتبقي',avg===null?'—':fcard(avg))}
    </div>
@@ -817,32 +831,33 @@ function homeHTML(){
    <div><label>النوع</label><select id="ft" onchange="txTypeChanged()">
      ${['income','expense','transfer'].map(k=>`<option value="${k}" ${initialType===k?'selected':''}>${TYPES[k]}</option>`).join('')}</select></div>
    <div><label id="fwl">${initialType==='transfer'?'الحساب / من':'المحفظة النقدية'}</label><select id="fw" onchange="updateTransferOptions();fhint()">${wo(e&&e.wid,initialType==='transfer')}</select></div>
-   <div id="tow" style="display:${initialType==='transfer'?'':'none'}"><label>إلى حساب</label><select id="fto">${initialType==='transfer'?wo(e&&e.to,!initialSourceDebt,e&&e.wid):''}</select></div>
+   <div id="tow" style="display:${initialType==='transfer'?'':'none'}"><label>إلى حساب</label><select id="fto" onchange="catToggle();fhint()">${initialType==='transfer'?wo(e&&e.to,!initialSourceDebt,e&&e.wid):''}</select></div>
    <div><label>المبلغ</label><input type="number" id="fa" min="0" step="0.01" inputmode="decimal" oninput="fhint()" value="${e?e.amt:''}"></div>
    <div style="grid-column:1/-1"><label>البند / السبب</label><input id="fx" value="${esc(e?e.desc:'')}"></div>
    <div id="fsalw" style="display:${initialType==='income'?'':'none'}"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="fsal" style="width:20px;height:20px" ${e&&e.salary?'checked':''} onchange="salToggle()"><span>قيد «نزول المرتب» — أدخل حصص المخصصات</span></label></div>
    <div id="fsplit" style="grid-column:1/-1;display:${e&&e.salary?'':'none'}"><div class="grid">${allocCats(D,ym).map(c=>`<div><label>${esc(c.name)}</label><input type="number" min="0" step="0.01" inputmode="decimal" id="fs_${c.id}" value="${e&&e.split&&e.split[c.id]||''}" oninput="salToggle()"></div>`).join('')||'<div style="color:var(--mut)">لا مخصصات لهذا الشهر؛ أضفها من الإعدادات.</div>'}</div><div id="fsplh" class="hint"></div></div>
-   <div id="fcatw" style="display:${initialType==='expense'?'':'none'}"><label>المخصص (اختياري)</label><select id="fcat"><option value="">— بدون مخصص —</option>${allocCats(D,ym).map(c=>`<option value="${c.id}" ${e&&e.cat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+   <div id="fcatw" style="display:${(initialType==='expense'||isDebtPay(e))?'':'none'}"><label>المخصص (اختياري)</label><select id="fcat"><option value="">— بدون مخصص —</option>${allocCats(D,ym).map(c=>`<option value="${c.id}" ${e&&e.cat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
    <div id="fav" class="hint"></div><button class="pri" onclick="saveTx()">${e?'حفظ التعديل':'إضافة'}</button>${e?'<button onclick="go(\'journal\')">إلغاء</button>':''}</div></div>`:'';
   const qn=normTxt(F.q);
-  const all=L.filter(t=>(!F.w||t.wid===F.w||t.to===F.w)&&(!F.t||t.type===F.t)&&(!qn||normTxt(t.desc).includes(qn))).reverse();
-  const rows=view==='home'?L.slice().reverse().slice(0,6):(showAllTx?all:all.slice(0,15));
+  const all=L.filter(t=>(!F.w||t.wid===F.w||t.to===F.w)&&(!F.t||t.type===F.t||(F.t==='expense'&&isDebtPay(t)))&&(!qn||normTxt(t.desc).includes(qn))).reverse();
+  const rows=showAllTx?all:all.slice(0,15);
   const nm=id=>esc((D.wallets||{})[id]?.name||'—');
   const filt=`<div class="grid" style="margin-bottom:10px">
    <select onchange="F.w=this.value;render()"><option value="">كل المحافظ</option>${ws.map(w=>`<option value="${w.id}" ${F.w===w.id?'selected':''}>${esc(w.name)}</option>`).join('')}</select>
    <select onchange="F.t=this.value;render()"><option value="">كل الأنواع</option>${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${F.t===k?'selected':''}>${v}</option>`).join('')}</select>
    <input placeholder="بحث في الوصف" value="${esc(F.q)}" onchange="F.q=this.value;render()"><button onclick="F={w:'',t:'',q:''};showAllTx=false;render()">مسح الفلاتر</button></div>`;
-  const list=rows.map(t=>{const c=t.type==='income'?'pos':t.type==='expense'?'neg':t.type==='variance'?cl(t.amt):'',sg=t.type==='income'?'+':t.type==='expense'?'−':'';
-    return `<details class="lr"><summary><span class="pill ${t.type}">${TYPES[t.type]}</span><b class="amt ${c}">${sg}${fm(t.amt)}</b><span class="tm">${tmShort(t.ts)}</span></summary>
+  const list=rows.map(t=>{const dpay=isDebtPay(t),c=t.type==='income'?'pos':(t.type==='expense'||dpay)?'neg':t.type==='variance'?cl(t.amt):'',sg=t.type==='income'?'+':(t.type==='expense'||dpay)?'−':'';
+    return `<details class="lr"><summary><span class="pill ${dpay?'expense':t.type}">${dpay?'سداد دين':TYPES[t.type]}</span><b class="amt ${c}">${sg}${fm(t.amt)}</b><span class="tm">${tmShort(t.ts)}</span></summary>
     <div class="ld"><div><small>المحفظة</small>${nm(t.wid)}${t.type==='transfer'?' ← '+nm(t.to):''}</div>
     <div><small>التاريخ والوقت</small>${new Date(t.ts).toLocaleString('ar-EG',{dateStyle:'medium',timeStyle:'short'})}</div>
+    ${t.cat?`<div><small>المخصص</small>${esc(D.months?.[ym]?.cats?.[t.cat]?.name||'مخصص محذوف')}</div>`:''}
     <div class="full"><small>البند / السبب</small>${esc(t.desc)||'—'}</div>
     ${o&&t.type!=='variance'?`<div class="full act"><button onclick="editId='${t.id}';view='journal';render();scrollTo(0,0)">تعديل</button><button class="dng" onclick="delTx('${t.id}')">حذف</button></div>`:''}</div></details>`}).join('')
     ||'<div class="empty" style="height:auto;padding:18px">لا توجد حركات مطابقة. أضف أول حركة من النموذج أعلاه.</div>';
   const more=all.length>rows.length?`<button class="more" onclick="showAllTx=true;render()">عرض المزيد (${all.length-rows.length})</button>`:'';
   const LED=`<div class="box" id="led"><h3>دفتر اليومية <small style="color:var(--mut);font-weight:500;font-size:12px">— اضغط على أي حركة لعرض تفاصيلها</small></h3>${filt}${list}${more}</div>`;
   if(view==='journal')return form+LED;
-  return cards+`<div class="box"><h3>آخر العمليات المالية</h3>${list}<button class="more" onclick="go('journal')">كل القيود في دفتر اليومية</button></div>`+chartsHTML();
+  return cards+chartsHTML();
 }
 
 if('serviceWorker' in navigator&&/^https?:/.test(location.protocol))navigator.serviceWorker.register('./sw.js').catch(()=>{});

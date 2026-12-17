@@ -8,7 +8,7 @@ function allocBalances(list,prev){
   Object.keys(prev||{}).forEach(g);
   (list||[]).forEach(t=>{
     if(t.type==='income'&&t.salary&&t.split)Object.entries(t.split).forEach(([id,s])=>g(id).share+=+s||0);
-    else if(t.type==='expense'&&t.cat)g(t.cat).spent+=+t.amt||0;
+    else if((t.type==='expense'||t.type==='transfer')&&t.cat)g(t.cat).spent+=+t.amt||0;
   });
   Object.values(R).forEach(r=>{r.share=r2(r.share);r.spent=r2(r.spent);r.bal=r2(r.prev+r.share-r.spent)});
   return R;
