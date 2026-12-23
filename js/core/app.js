@@ -13,7 +13,7 @@ const fm = n => Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,max
 const cl = n => n>0?'pos':n<0?'neg':'';
 const TYPES = {income:'دخل / استلام',expense:'مصروف / صرف',transfer:'تحويل',variance:'فروق أرصدة'};
 const DEF_WALLETS = ['كاش','انستا باي','فودافون كاش','اتصالات كاش','حساب بنكي'];
-let U=null, P=null, D={}, ym=null, view='home', editId=null, F={w:'',t:'',q:''}, dirList={}, SR={};
+let RR={}, U=null, P=null, D={}, ym=null, view='home', editId=null, F={w:'',t:'',q:'',c:''}, dirList={}, SR={};
 
 function okUser(p,h){return !!(p&&p.hash&&p.hash===h&&p.status!=='disabled')}
 function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3200)}
@@ -81,7 +81,106 @@ const ref=p=>{
 /* ---------- Auth ---------- */
 const sha=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
 const uk=s=>s.trim().toLowerCase().replace(/[^a-z0-9_\-]/g,'');
-let off=null,setup=false;
+/* ---------- كلمات المرور: PBKDF2 للحسابات الجديدة، مع دعم القديم (SHA-256 بملح) ---------- */
+const PW_IT=150000;
+async function pwHash(pw,salt,alg,it){
+  if(alg!=='p2')return sha(salt+pw);
+  const enc=new TextEncoder(),key=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:it||PW_IT},key,256);
+  return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function mkCred(pw){const salt=crypto.randomUUID();return{salt,alg:'p2',it:PW_IT,hash:await pwHash(pw,salt,'p2',PW_IT)}}
+const verifyPw=async(p,pw)=>!!(p&&p.salt&&p.hash&&await pwHash(pw,p.salt,p.alg,p.it)===p.hash);
+/* كود الاستعادة: 16 خانة (80 بت) يُعرض مرة واحدة ويُخزَّن مُجزّأً فقط، ويُستبدل بعد كل استخدام */
+function genCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',b=crypto.getRandomValues(new Uint8Array(16));let r='';for(const x of b)r+=A[x%32];return r.match(/.{4}/g).join('-')}
+const normCode=c=>String(c||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+async function mkRecovery(){const code=genCode(),recSalt=crypto.randomUUID();return{code,rec:{recSalt,recHash:await pwHash(normCode(code),recSalt,'p2',PW_IT),recAt:Date.now()}}}
+/* حد محاولات على الجهاز (إبطاء للتخمين العادي؛ ليس بديلاً عن قواعد الخادم) */
+const thr=k=>{try{return JSON.parse(localStorage.getItem('e2f:'+k)||'null')||{n:0,t:0}}catch(e){return{n:0,t:0}}};
+const locked=k=>{const o=thr(k),w=5*60e3-(Date.now()-o.t);return o.n>=5&&w>0?Math.ceil(w/6e4):0};
+const failed=k=>{const o=thr(k),n=(Date.now()-o.t>5*60e3?0:o.n)+1;try{localStorage.setItem('e2f:'+k,JSON.stringify({n,t:Date.now()}))}catch(e){}};
+const clearFail=k=>{try{localStorage.removeItem('e2f:'+k)}catch(e){}};
+function uaudit(action,target,extra){try{db.ref('user_audit').push({ts:Date.now(),by:P?P.key:target,action,target,...(extra||{})})}catch(e){}}
+/* تحقق الأدمن من الخادم في كل إجراء إداري: الدور والحالة وكلمة المرور الحالية للجلسة */
+async function assertAdmin(){
+  if(!navigator.onLine)throw new Error(NEEDNET);
+  if(!P||P.role!=='admin')throw new Error('للأدمن فقط');
+  const p=(await db.ref('users_directory/'+P.key).once('value')).val();
+  if(!p||p.role!=='admin'||p.status==='disabled'||p.hash!==P.hash)throw new Error('ليس لديك صلاحية الأدمن');
+  return p;
+}
+async function adminOk(){try{await assertAdmin();return true}catch(e){toast(e.message||'ليس لديك صلاحية');return false}}
+let off=null,setup=false,pendingAuth=null;
+function showAuth(m){
+  [['login','login'],['reg','register'],['fp','forgot'],['codebox','code']].forEach(([id,n])=>{const e=$(id);if(e)e.style.display=n===m?(id==='login'?'':'grid'):'none'});
+  ['lerr','rerr','ferr'].forEach(i=>{if($(i))$(i).textContent=''});
+}
+function finishAuth(k,p,remember,code){
+  if(remember)localStorage.setItem('e2s',JSON.stringify({k,h:p.hash}));else localStorage.removeItem('e2s');
+  try{localStorage.setItem('e2p:'+k,JSON.stringify(p))}catch(e){}
+  if(code){pendingAuth={k,p};$('cbv').textContent=code;showAuth('code');return}
+  start(k,p);
+}
+function codeContinue(){const a=pendingAuth;pendingAuth=null;$('cbv').textContent='';if(a)start(a.k,a.p)}
+function copyCode(){const t=$('cbv').textContent;(navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('تم نسخ الكود')).catch(()=>toast('انسخ الكود يدوياً'))}
+/* ---------- تسجيل ذاتي ---------- */
+async function doRegister(e){
+  e.preventDefault();const er=$('rerr');er.textContent='';
+  if(!navigator.onLine){er.textContent=NEEDNET;return false}
+  const name=$('rn').value.trim(),raw=$('ru').value.trim().toLowerCase(),k=uk(raw),pw=$('rp').value,pw2=$('rp2').value;
+  if(name.length<2){er.textContent='اكتب اسمك';return false}
+  if(k.length<3||k!==raw){er.textContent='اسم المستخدم: 3 أحرف على الأقل، حروف إنجليزية وأرقام و _ و - فقط';return false}
+  if(pw.length<6){er.textContent='كلمة المرور 6 أحرف على الأقل';return false}
+  if(pw!==pw2){er.textContent='كلمتا المرور غير متطابقتين';return false}
+  try{
+    if(!(await net(db.ref('meta/admin_exists').once('value'))).val()){er.textContent='النظام غير مُهيّأ بعد. أنشئ حساب الأدمن أولاً';return false}
+    if((await net(db.ref('deleted_users/'+k).once('value'))).exists()){er.textContent='اسم المستخدم غير متاح';return false}
+    const cred=await mkCred(pw),rc=await mkRecovery();
+    /* الدور مثبّت 'user' في الكود؛ لا يوجد أي حقل في النموذج يحدده */
+    const rec={name,username:k,role:'user',status:'active',...cred,...rc.rec,createdAt:Date.now(),selfRegistered:true};
+    const tr=await db.ref('users_directory/'+k).transaction(cur=>cur===null?rec:undefined);
+    if(!tr.committed){er.textContent='اسم المستخدم موجود بالفعل';return false}
+    uaudit('تسجيل ذاتي',k);
+    finishAuth(k,rec,$('rr').checked,rc.code);
+  }catch(x){er.textContent='تعذر إنشاء الحساب. تحقق من الاتصال'}
+  return false;
+}
+/* ---------- استعادة كلمة المرور ---------- */
+async function doForgot(e){
+  e.preventDefault();const er=$('ferr');er.style.color='';er.textContent='';
+  if(!navigator.onLine){er.textContent=NEEDNET;return false}
+  const k=uk($('fu').value),code=normCode($('fc').value),pw=$('fn').value,pw2=$('fn2').value;
+  if(!k||code.length<16){er.textContent='أدخل اسم المستخدم وكود الاستعادة كاملاً';return false}
+  if(pw.length<6){er.textContent='كلمة المرور 6 أحرف على الأقل';return false}
+  if(pw!==pw2){er.textContent='كلمتا المرور غير متطابقتين';return false}
+  const lk=locked('rec:'+k);if(lk){er.textContent='محاولات كثيرة، حاول بعد '+lk+' دقيقة';return false}
+  try{
+    const p=(await net(db.ref('users_directory/'+k).once('value'))).val();
+    const ok=!!(p&&p.recSalt&&p.recHash&&await pwHash(code,p.recSalt,'p2',PW_IT)===p.recHash);
+    if(!ok){failed('rec:'+k);er.textContent='بيانات الاستعادة غير صحيحة';return false}
+    if(p.status==='disabled'){er.textContent='هذا الحساب معطّل. تواصل مع الأدمن';return false}
+    const cred=await mkCred(pw),rc=await mkRecovery(),oldRec=p.recHash;
+    /* معاملة: الكود يُستخدم مرة واحدة حتى مع محاولتين متزامنتين */
+    const tr=await db.ref('users_directory/'+k).transaction(cur=>{if(cur===null)return cur;if(cur.recHash!==oldRec)return;return{...cur,...cred,...rc.rec,passwordChangedAt:Date.now()}});
+    const v=tr.snapshot&&tr.snapshot.val();
+    if(!tr.committed||!v||v.hash!==cred.hash){er.textContent='تعذر إتمام العملية. حاول مرة أخرى';return false}
+    clearFail('rec:'+k);
+    try{await db.ref('pw_reset_requests/'+k).remove()}catch(x){}
+    uaudit('استعادة كلمة المرور بكود الاستعادة',k,{self:true});
+    finishAuth(k,v,false,rc.code);
+  }catch(x){er.textContent='تعذر إتمام العملية. تحقق من الاتصال'}
+  return false;
+}
+async function reqAdminReset(){
+  const er=$('ferr'),k=uk($('fu').value);er.style.color='';
+  if(!k){er.textContent='اكتب اسم المستخدم أولاً';return}
+  if(!navigator.onLine){er.textContent=NEEDNET;return}
+  try{
+    const p=(await net(db.ref('users_directory/'+k).once('value'))).val();
+    if(p&&p.status!=='disabled')await db.ref('pw_reset_requests/'+k).set({ts:Date.now(),name:p.name||k});
+    er.style.color='var(--grn,#2dd4a0)';er.textContent='تم إرسال طلبك للأدمن (إن كان الحساب موجوداً). سيعيّن لك كلمة مرور جديدة.';
+  }catch(x){er.textContent='تعذر إرسال الطلب'}
+}
 async function init(){
   $('lerr').textContent='';
   const sv=localStorage.getItem('e2s');
@@ -91,24 +190,26 @@ async function init(){
   }catch(x){setup=false;$('lerr').textContent='لا يوجد اتصال بقاعدة البيانات. يمكنك الدخول بحساب سبق استخدامه على هذا الجهاز.'}
   $('lnw').style.display=setup?'':'none';
   $('lb').textContent=setup?'إنشاء حساب الأدمن':'دخول';
+  $('alinks').style.display=setup?'none':'';
 }
 async function doLogin(e){
   e.preventDefault();$('lerr').textContent='';
   const k=uk($('lm').value),pw=$('lp').value;
   if(!k){$('lerr').textContent='اسم المستخدم: حروف إنجليزية وأرقام فقط';return false}
+  const lk=locked('login:'+k);if(lk){$('lerr').textContent='محاولات كثيرة، حاول بعد '+lk+' دقيقة';return false}
   try{
+    let code=null;
     if(setup){
       if(pw.length<6){$('lerr').textContent='كلمة المرور 6 أحرف على الأقل';return false}
-      const salt=crypto.randomUUID();
-      await db.ref('users_directory/'+k).set({name:$('ln').value.trim()||k,username:k,role:'admin',status:'active',salt,hash:await sha(salt+pw)});
+      const cred=await mkCred(pw),rc=await mkRecovery();code=rc.code;
+      await db.ref('users_directory/'+k).set({name:$('ln').value.trim()||k,username:k,role:'admin',status:'active',...cred,...rc.rec,createdAt:Date.now()});
       await db.ref('meta/admin_exists').set(true);setup=false;
     }
     const p=await getProfile(k);
-    if(!p||await sha(p.salt+pw)!==p.hash){$('lerr').textContent=(!p&&!navigator.onLine)?'لا يوجد اتصال، ولم يسبق الدخول بهذا الحساب على هذا الجهاز':'اسم المستخدم أو كلمة المرور غير صحيحة';return false}
+    if(!p||!await verifyPw(p,pw)){failed('login:'+k);$('lerr').textContent=(!p&&!navigator.onLine)?'لا يوجد اتصال، ولم يسبق الدخول بهذا الحساب على هذا الجهاز':'اسم المستخدم أو كلمة المرور غير صحيحة';return false}
     if(p.status==='disabled'){$('lerr').textContent='هذا الحساب معطّل';return false}
-    if($('rememberMe').checked)localStorage.setItem('e2s',JSON.stringify({k,h:p.hash}));
-    else localStorage.removeItem('e2s');
-    start(k,p);
+    clearFail('login:'+k);
+    finishAuth(k,p,$('rememberMe').checked,code);
   }catch(x){$('lerr').textContent='خطأ في الاتصال أو في القواعد'}
   return false;
 }
@@ -123,18 +224,22 @@ function start(k,p,t){
     const ks=Object.keys(D.months||{}).sort();
     if(!ym||!ks.includes(ym))ym=ks.length?ks[ks.length-1]:null;
     render()});
-  let rs=null,h2;
+  let rs=null,h2,rr=null,h3,ps=null,h4;RR={};
   if(!sp){rs=ad?db.ref('support_requests'):db.ref('support_requests/'+k);
-    h2=rs.on('value',s=>{SR=ad?(s.val()||{}):(s.val()?{[k]:s.val()}:{});
-      const n=Object.values(SR).filter(x=>x.status==='open').length;
-      if(ad)$('nst').textContent='الدعم والمستخدمون'+(n?' ('+n+')':'');
-      if(view==='support')render()})}
-  off=()=>{r.off('value',h);if(rs)rs.off('value',h2)};
+    h2=rs.on('value',s=>{SR=ad?(s.val()||{}):(s.val()?{[k]:s.val()}:{});navBadge();if(view==='support')render()});
+    if(ad){rr=db.ref('pw_reset_requests');h3=rr.on('value',s=>{RR=s.val()||{};navBadge();if(view==='support'||view==='users')render()})}
+    /* مراقبة حسابي: حذف/تعطيل/تغيير كلمة المرور من الأدمن أو من جهاز آخر يُنهي الجلسة فوراً */
+    ps=db.ref('users_directory/'+k);
+    h4=ps.on('value',s=>{const v=s.val();if(!P||P.as||P.key!==k)return;
+      if(!v||v.status==='disabled'||(v.hash&&P.hash&&v.hash!==P.hash)){toast(!v?'تم حذف هذا الحساب':v.status==='disabled'?'تم تعطيل هذا الحساب':'تم تغيير كلمة المرور؛ سجّل الدخول من جديد');logout();return}
+      if(v.role!==P.role||v.name!==P.name)start(k,v)})}
+  off=()=>{r.off('value',h);if(rs)rs.off('value',h2);if(rr)rr.off('value',h3);if(ps)ps.off('value',h4)};
   render();syncChip();
 }
-function logout(){SR={};
+function navBadge(){if(!P||P.role!=='admin')return;const n=Object.values(SR).filter(x=>x.status==='open').length+Object.keys(RR||{}).length;$('nst').textContent='الدعم والمستخدمون'+(n?' ('+n+')':'')}
+function logout(){SR={};RR={};pendingAuth=null;
   if(off)off();off=null;U=null;D={};ym=null;view='home';
-  localStorage.removeItem('e2s');$('app').style.display='none';$('login-wrap').style.display='flex';$('lp').value='';init();
+  localStorage.removeItem('e2s');$('app').style.display='none';$('login-wrap').style.display='flex';$('lp').value='';showAuth('login');init();
 }
 
 /* ---------- Calculations ---------- */
@@ -171,7 +276,7 @@ function render(){
   else if(view==='periods')h=periodsHTML();
   else if(view==='recycle')h=recycleHTML();
   else if(view==='users')h=usersHTML();
-  else if(view==='support')h=supportHTML()+(P.role==='admin'&&!P.as?usersHTML():'');
+  else if(view==='support')h=accountHTML()+supportHTML()+(P.role==='admin'&&!P.as?usersHTML():'');
   else h=topBar()+homeHTML();
   m.innerHTML=bn+h;
   if((view==='users'||view==='support')&&P.role==='admin'&&!P.as&&$('ul'))loadUsers();if(view==='home'||view==='journal'){drawCharts();fhint()}
@@ -327,7 +432,7 @@ function drawCharts(){
   let e=Object.entries(mp).sort((a,b)=>b[1]-a[1]);
   if(e.length>6){const rest=e.slice(6).reduce((q,x)=>q+x[1],0);e=e.slice(0,6);e.push(['أخرى',rest])}
   if(e.length)mk('c2',{type:'doughnut',data:{labels:e.map(x=>x[0]),datasets:[{data:e.map(x=>x[1]),backgroundColor:PAL,borderColor:'#101a2d',borderWidth:3,hoverOffset:8}]},
-    options:{responsive:true,maintainAspectRatio:false,cutout:'62%',plugins:{legend:{...leg,position:'bottom'},tooltip:tip},
+    options:{responsive:true,maintainAspectRatio:false,cutout:'62%',plugins:{legend:{...leg,position:'bottom',labels:{...leg.labels,font:{size:13},padding:14,boxWidth:10}},tooltip:{...tip,callbacks:{label:c=>{const tt=c.dataset.data.reduce((q,v)=>q+v,0);return ' '+c.label+': '+fm(c.parsed)+' ('+(tt?Math.round(c.parsed/tt*1000)/10:0)+'%)'}}}},
     onClick:(ev,els)=>{if(!els.length)return;const l=e[els[0].index][0];if(l==='أخرى')return;F.t='expense';F.q=l==='بدون بند'?'':l;setTimeout(()=>{view='journal';render();goLed()},0)}}});
   else noData('c2');
   const AB=allocBalances(L,{}),cs=allocCats(D,ym);cs.forEach(c=>{if(!AB[c.id])AB[c.id]={share:0,spent:0,bal:0}});
@@ -336,11 +441,11 @@ function drawCharts(){
     {label:'الحصة',data:aid.map(i=>AB[i].share),backgroundColor:'#2dd4a0',borderRadius:4},
     {label:'المصروف',data:aid.map(i=>AB[i].spent),backgroundColor:'#ff6b7a',borderRadius:4}]},
     options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:leg,tooltip:{...tip,callbacks:{...tip.callbacks,afterBody:it=>{const b=AB[aid[it[0].dataIndex]].bal;return 'الرصيد: '+fm(b)+(b<-0.005?' (عجز)':'')}}}},
-    scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false}}}}});
+    scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false},ticks:{callback(v){const l=String(this.getLabelForValue(v));return l.length>14?l.slice(0,13)+'…':l}}}}}});
   else noData('c4');
   const w=Object.entries(R).filter(([,r])=>r.book>0);
   if(w.length)mk('c3',{type:'bar',data:{labels:w.map(([,r])=>r.name),datasets:[{label:'الرصيد',data:w.map(([,r])=>r.book),backgroundColor:w.map((_,i)=>PAL[i%PAL.length]),borderRadius:6}]},
-    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:tip},scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false}}},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:tip},scales:{x:{beginAtZero:true,ticks:{maxTicksLimit:4}},y:{grid:{display:false},ticks:{callback(v){const l=String(this.getLabelForValue(v));return l.length>14?l.slice(0,13)+'…':l}}}},
     onClick:(ev,els)=>{if(!els.length)return;F.w=w[els[0].index][0];setTimeout(()=>{view='journal';render();goLed()},0)}}});
   else noData('c3');
 }
@@ -455,7 +560,7 @@ async function confirmClose(){
   if(!inputs.length)return cerr('لا توجد محافظ لمطابقة أرصدتها.');
   for(const i of inputs){if(i.value.trim()===''||!Number.isFinite(Number(i.value))||Number(i.value)<0)return cerr('أدخل رصيداً فعلياً صحيحاً وغير سالب لكل المحافظ.');}
   const u=await getProfile(P.key);
-  if(!u||await sha(u.salt+pw)!==u.hash){cfail++;return cerr('كلمة المرور غير صحيحة'+(cfail>=5?'. تم قفل المحاولات.':' (المحاولة '+cfail+' من 5).'));}
+  if(!u||!await verifyPw(u,pw)){cfail++;return cerr('كلمة المرور غير صحيحة'+(cfail>=5?'. تم قفل المحاولات.':' (المحاولة '+cfail+' من 5).'));}
   const R=calc(ym),up={},closing={},opening={},nx=nextYM(ym),nxm=(D.months||{})[nx];
   if(nxm&&nxm.status==='closed')return cerr('الشهر التالي مغلق بالفعل؛ لا يمكن الترحيل إليه.');
   if(nxm&&Object.keys((D.tx||{})[nx]||{}).length)return cerr('الشهر التالي يحتوي على حركات؛ لن يتم استبدال افتتاحيته.');
@@ -481,10 +586,31 @@ async function confirmClose(){
 }
 
 /* ---------- Excel export (ExcelJS: تنسيق احترافي) ---------- */
+const blobToDataURL=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result));r.onerror=()=>rej(r.error||new Error('read'));r.readAsDataURL(b)});
+const blobToB64=async b=>(await blobToDataURL(b)).split(',')[1]||'';
+const isNativeApp=()=>{try{const c=window.Capacitor;return !!(c&&(c.isNativePlatform?c.isNativePlatform():(c.getPlatform&&c.getPlatform()!=='web')))}catch(e){return false}};
+const isWebView=()=>{const u=navigator.userAgent||'';return isNativeApp()||/;\s*wv\)/i.test(u)||(/Android/i.test(u)&&/Version\/\d/.test(u)&&/Chrome\//.test(u)&&!/SamsungBrowser|EdgA|OPR|Firefox/i.test(u))};
+function dlModal(name,url){
+  $('mbody').innerHTML=`<h3>تنزيل الملف</h3><p style="color:var(--mut)">الملف جاهز. اضغط الزر لحفظه على الجهاز.</p>
+  <p style="display:flex;gap:8px;flex-wrap:wrap"><a class="pri" href="${url}" download="${esc(name)}" style="display:inline-block;padding:11px 18px;border-radius:12px;text-decoration:none;text-align:center">تنزيل ${esc(name)}</a><button onclick="$('modal').style.display='none'">إغلاق</button></p>`;
+  $('modal').style.display='block';
+}
+/* حفظ ملف على أي بيئة: تطبيق Capacitor (ملف + مشاركة) ← WebView عام (رابط Data URL بنقرة مستخدم) ← متصفح عادي */
 async function saveBlob(blob,name){
-  try{const f=new File([blob],name,{type:blob.type});
-    if(/Android|iPhone|iPad/i.test(navigator.userAgent)&&navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});return}
+  const type=blob.type||'application/octet-stream';
+  if(isNativeApp()){
+    const PL=(window.Capacitor&&window.Capacitor.Plugins)||{};
+    if(PL.Filesystem){try{
+      const data=await blobToB64(blob);
+      const w=await PL.Filesystem.writeFile({path:name,data,directory:'CACHE'});
+      if(PL.Share){await PL.Share.share({title:name,dialogTitle:'حفظ أو مشاركة '+name,url:w.uri});toast('تم تجهيز الملف');return}
+      toast('تم حفظ الملف: '+w.uri);return;
+    }catch(e){if(/cancel|dismiss/i.test(String((e&&e.message)||e)))return;console.warn('native save failed',e)}}
+  }
+  try{const f=new File([blob],name,{type});
+    if(!isWebView()&&/Android|iPhone|iPad/i.test(navigator.userAgent)&&navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});return}
   }catch(e){if(e&&e.name==='AbortError')return}
+  if(isWebView()){try{dlModal(name,await blobToDataURL(new Blob([blob],{type})));return}catch(e){console.warn('dataurl failed',e)}}
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
@@ -575,6 +701,8 @@ async function exportXLSX(){
 }
 
 /* ---------- Admin: users ---------- */
+const freshDir=async()=>{dirList=(await db.ref('users_directory').once('value')).val()||{};return dirList};
+const activeAdmins=ex=>Object.entries(dirList).filter(([i,u])=>i!==ex&&u.role==='admin'&&u.status!=='disabled').length;
 function usersHTML(){
   return `<div class="box"><h3>إضافة مستخدم</h3><div class="grid">
   <div><label>الاسم</label><input id="un"></div><div><label>اسم المستخدم (إنجليزي)</label><input id="ue" autocapitalize="none"></div>
@@ -584,51 +712,133 @@ function usersHTML(){
   <div class="box"><h3>المستخدمون</h3><div class="tw" id="ul">جارٍ التحميل…</div></div>`;
 }
 async function loadUsers(){if(!navigator.onLine)return toast(NEEDNET);
-  if(P.role!=='admin')return;
+  if(P.role!=='admin'||!$('ul'))return;
   try{
-    dirList=(await db.ref('users_directory').once('value')).val()||{};
-    $('ul').innerHTML=`<table><tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>الحالة</th><th></th></tr>`+
-    Object.entries(dirList).map(([id,u])=>`<tr><td>${esc(u.name)}</td><td>${esc(id)}</td><td>${u.role==='admin'?'أدمن':'مستخدم'}</td>
+    await assertAdmin();await freshDir();
+    $('ul').innerHTML=`<table><tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>الحالة</th><th>التسجيل</th><th></th></tr>`+
+    Object.entries(dirList).map(([id,u])=>`<tr><td>${esc(u.name)}</td><td>${esc(id)}${RR[id]?' <span class="pill expense">طلب استعادة</span>':''}</td><td>${u.role==='admin'?'أدمن':'مستخدم'}</td>
     <td class="${u.status==='disabled'?'neg':'pos'}">${u.status==='disabled'?'معطّل':'نشط'}</td>
+    <td>${u.selfRegistered?'ذاتي':'بواسطة الأدمن'}${u.createdAt?' <small style="color:var(--mut)">'+dts(u.createdAt)+'</small>':''}</td>
     <td>
-      <button onclick="resetPw('${id}')">كلمة مرور جديدة</button>
-      ${id===U.uid?'':`<button onclick="toggleUser('${id}')">${u.status==='disabled'?'تفعيل':'تعطيل'}</button> <button class="dng" onclick="deleteUser('${id}')">حذف</button>`}
+      <button onclick="editUser('${id}')">تعديل</button> <button onclick="resetPw('${id}')">كلمة مرور جديدة</button>
+      ${id===P.key?'':`<button onclick="toggleUser('${id}')">${u.status==='disabled'?'تفعيل':'تعطيل'}</button> <button class="dng" onclick="deleteUser('${id}')">حذف</button>`}
     </td></tr>`).join('')+'</table>';
-  }catch(x){$('ul').textContent='تعذر تحميل القائمة'}
+  }catch(x){$('ul').textContent=(x&&x.message)||'تعذر تحميل القائمة'}
 }
-async function toggleUser(id){if(!navigator.onLine)return toast(NEEDNET);
-  await db.ref('users_directory/'+id+'/status').set(dirList[id].status==='disabled'?'active':'disabled');loadUsers();
+async function toggleUser(id){if(!await adminOk())return;
+  const d=await freshDir(),u=d[id];if(!u)return toast('المستخدم غير موجود');
+  if(id===P.key)return toast('لا يمكنك تعطيل حسابك');
+  const dis=u.status!=='disabled';
+  if(dis&&u.role==='admin'&&activeAdmins(id)<1)return toast('لا يمكن تعطيل آخر أدمن نشط');
+  await db.ref('users_directory/'+id+'/status').set(dis?'disabled':'active');
+  uaudit(dis?'تعطيل مستخدم':'تفعيل مستخدم',id);loadUsers();
 }
-async function deleteUser(id){if(!navigator.onLine)return toast(NEEDNET);
-  if(P.role!=='admin')return toast('للأدمن فقط');
-  if(!id||id===U.uid)return toast('لا يمكن حذف حسابك الحالي');
-  const targetUser=dirList[id];
+async function deleteUser(id){if(!await adminOk())return;
+  if(!id||id===P.key)return toast('لا يمكن حذف حسابك الحالي');
+  const d=await freshDir(),targetUser=d[id];
   if(!targetUser)return toast('المستخدم غير موجود');
-  if(!confirm(`هل أنت متأكد من حذف المستخدم «${targetUser.name || id}» (${id}) من دليل المستخدمين؟ (ستظل بياناته المالية محفوظة في قاعدة البيانات)`))return;
+  if(targetUser.role==='admin'&&activeAdmins(id)<1)return toast('لا يمكن حذف آخر أدمن نشط');
+  if(!confirm(`هل أنت متأكد من حذف المستخدم «${targetUser.name || id}» (${id}) من دليل المستخدمين؟ (ستظل بياناته المالية محفوظة في قاعدة البيانات، ولن يستطيع أحد التسجيل بنفس اسم المستخدم)`))return;
   try{
-    await db.ref('users_directory/'+id).remove();
-    toast('تم حذف المستخدم من الدليل');
-    loadUsers();
-  }catch(err){
-    console.error(err);
-    toast('تعذر حذف المستخدم');
-  }
+    /* شاهد حذف: يمنع التسجيل الذاتي بنفس الاسم فيرث بيانات المستخدم السابق */
+    const up={};up['users_directory/'+id]=null;up['deleted_users/'+id]={ts:Date.now(),by:P.key};up['pw_reset_requests/'+id]=null;
+    await db.ref().update(up);
+    uaudit('حذف مستخدم',id);toast('تم حذف المستخدم من الدليل');loadUsers();
+  }catch(err){console.error(err);toast('تعذر حذف المستخدم')}
 }
-async function resetPw(id){if(!navigator.onLine)return toast(NEEDNET);
-  const pw=prompt('كلمة المرور الجديدة (6 أحرف فأكثر)');
-  if(!pw||pw.length<6)return;
-  const salt=crypto.randomUUID();
-  await db.ref('users_directory/'+id).update({salt,hash:await sha(salt+pw)});toast('تم تغيير كلمة المرور');
+async function resetPw(id){if(!await adminOk())return;
+  if(!(await freshDir())[id])return toast('المستخدم غير موجود');
+  $('mbody').innerHTML=`<h3>كلمة مرور جديدة للمستخدم ${esc(id)}</h3><div class="grid"><div><label>كلمة المرور الجديدة (6 أحرف فأكثر)</label><input id="rpn" type="password" autocomplete="new-password"></div><div><label>تأكيد كلمة المرور</label><input id="rpc" type="password" autocomplete="new-password"></div></div><div id="rpe" class="hint bad"></div>
+  <p style="display:flex;gap:8px;margin-top:12px"><button class="pri" onclick="doResetPw('${id}')">حفظ</button><button onclick="$('modal').style.display='none'">إلغاء</button></p>`;
+  $('modal').style.display='block';
 }
-async function addUser(){if(!navigator.onLine)return toast(NEEDNET);
-  const n=$('un').value.trim(),k=uk($('ue').value),p=$('up').value,r=$('ur').value;
+async function doResetPw(id){const a=$('rpn').value,b=$('rpc').value,e=$('rpe');e.textContent='';
+  if(a.length<6){e.textContent='كلمة المرور 6 أحرف على الأقل';return}
+  if(a!==b){e.textContent='كلمتا المرور غير متطابقتين';return}
+  if(!await adminOk())return;
+  const u=(await db.ref('users_directory/'+id).once('value')).val();if(!u){e.textContent='المستخدم غير موجود';return}
+  const cred=await mkCred(a);if(id===P.key)P.hash=cred.hash;
+  try{
+    await db.ref('users_directory/'+id).update({...cred,passwordChangedAt:Date.now(),passwordResetBy:P.key});
+    await db.ref('pw_reset_requests/'+id).remove();
+    uaudit('تغيير كلمة مرور بواسطة الأدمن',id);
+    $('modal').style.display='none';toast('تم تغيير كلمة المرور');loadUsers();
+  }catch(x){e.textContent='تعذر الحفظ'}
+}
+async function editUser(id){if(!await adminOk())return;
+  const u=(await freshDir())[id];if(!u)return toast('المستخدم غير موجود');
+  $('mbody').innerHTML=`<h3>تعديل بيانات ${esc(id)}</h3><div class="grid"><div><label>الاسم</label><input id="eun" value="${esc(u.name)}"></div>
+  <div><label>الدور</label><select id="eur" ${id===P.key?'disabled':''}><option value="user" ${u.role!=='admin'?'selected':''}>مستخدم</option><option value="admin" ${u.role==='admin'?'selected':''}>أدمن</option></select></div></div>
+  <p style="display:flex;gap:8px;margin-top:12px"><button class="pri" onclick="saveUser('${id}')">حفظ</button><button onclick="$('modal').style.display='none'">إلغاء</button></p>`;
+  $('modal').style.display='block';
+}
+async function saveUser(id){if(!await adminOk())return;
+  const d=await freshDir(),u=d[id];if(!u)return toast('المستخدم غير موجود');
+  const name=$('eun').value.trim(),role=id===P.key?u.role:$('eur').value;
+  if(name.length<2)return toast('اكتب اسماً صحيحاً');
+  if(role!=='admin'&&u.role==='admin'&&activeAdmins(id)<1)return toast('لا يمكن إزالة صلاحية آخر أدمن');
+  await db.ref('users_directory/'+id).update({name,role});
+  uaudit('تعديل بيانات مستخدم',id,{name,role});
+  $('modal').style.display='none';toast('تم الحفظ');loadUsers();
+}
+async function addUser(){if(!await adminOk())return;
+  const n=$('un').value.trim(),k=uk($('ue').value),p=$('up').value,r=$('ur').value==='admin'?'admin':'user';
   if(!n||!k||p.length<6)return toast('أكمل الاسم واسم المستخدم وكلمة مرور من 6 أحرف');
   try{
-    if((await db.ref('users_directory/'+k).once('value')).exists())return toast('اسم المستخدم موجود بالفعل');
-    const salt=crypto.randomUUID();
-    await db.ref('users_directory/'+k).set({name:n,username:k,role:r,status:'active',salt,hash:await sha(salt+p)});
-    toast('تم إنشاء الحساب');render();
+    const cred=await mkCred(p);
+    const tr=await db.ref('users_directory/'+k).transaction(cur=>cur===null?{name:n,username:k,role:r,status:'active',...cred,createdAt:Date.now(),createdBy:P.key}:undefined);
+    if(!tr.committed)return toast('اسم المستخدم موجود بالفعل');
+    await db.ref('deleted_users/'+k).remove();
+    uaudit('إنشاء مستخدم بواسطة الأدمن',k,{role:r});toast('تم إنشاء الحساب');render();
   }catch(x){toast('تعذر الإنشاء')}
+}
+/* ---------- حسابي: تغيير كلمة المرور ذاتياً وكود الاستعادة ---------- */
+function accountHTML(){
+  if(!P||P.as)return '';
+  return `<div class="box"><h3>حسابي — ${esc(P.name)} <small style="color:var(--mut)">(${esc(P.key)})</small></h3>
+  <div class="grid"><div><label>كلمة المرور الحالية</label><input id="cpw0" type="password" autocomplete="current-password"></div>
+  <div><label>كلمة المرور الجديدة (6 أحرف فأكثر)</label><input id="cpw1" type="password" autocomplete="new-password"></div>
+  <div><label>تأكيد كلمة المرور الجديدة</label><input id="cpw2" type="password" autocomplete="new-password"></div>
+  <button class="pri" onclick="changeOwnPw()">تغيير كلمة المرور</button></div>
+  <div id="cpwe" class="hint bad"></div>
+  <p style="color:var(--mut);font-size:13px;margin:12px 0 8px">كود الاستعادة يتيح لك تعيين كلمة مرور جديدة إن نسيتها دون الرجوع للأدمن. إنشاء كود جديد يُبطل القديم.</p>
+  <button onclick="newRecovery()">${P.recHash?'إنشاء كود استعادة جديد':'إنشاء كود استعادة'}</button></div>`;
+}
+async function changeOwnPw(){
+  const e=$('cpwe');e.className='hint bad';e.textContent='';
+  if(!P||P.as)return;
+  if(!navigator.onLine){e.textContent=NEEDNET;return}
+  const a=$('cpw0').value,b=$('cpw1').value,c=$('cpw2').value;
+  if(!a||!b||!c){e.textContent='أكمل الحقول الثلاثة';return}
+  if(b.length<6){e.textContent='كلمة المرور الجديدة 6 أحرف على الأقل';return}
+  if(b!==c){e.textContent='كلمتا المرور الجديدتان غير متطابقتين';return}
+  if(a===b){e.textContent='الجديدة مطابقة للحالية';return}
+  const lk=locked('chg:'+P.key);if(lk){e.textContent='محاولات كثيرة، حاول بعد '+lk+' دقيقة';return}
+  const k=P.key,oldHash=P.hash;
+  try{
+    const cur=(await net(db.ref('users_directory/'+k).once('value'))).val();
+    if(!await verifyPw(cur,a)){failed('chg:'+k);e.textContent='كلمة المرور الحالية غير صحيحة';return}
+    clearFail('chg:'+k);
+    const cred=await mkCred(b);P.hash=cred.hash;
+    await db.ref('users_directory/'+k).update({...cred,passwordChangedAt:Date.now()});
+    if(localStorage.getItem('e2s'))localStorage.setItem('e2s',JSON.stringify({k,h:cred.hash}));
+    try{localStorage.setItem('e2p:'+k,JSON.stringify({...cur,...cred}))}catch(_){}
+    uaudit('تغيير كلمة المرور ذاتياً',k,{self:true});
+    ['cpw0','cpw1','cpw2'].forEach(i=>{$(i).value=''});
+    e.className='hint pos';e.textContent='تم تغيير كلمة المرور. ستحتاج الأجهزة الأخرى إلى تسجيل الدخول من جديد.';toast('تم تغيير كلمة المرور');
+  }catch(x){P.hash=oldHash;e.className='hint bad';e.textContent='تعذر الحفظ. تحقق من الاتصال'}
+}
+async function newRecovery(){
+  if(!P||P.as)return;if(!navigator.onLine)return toast(NEEDNET);
+  const pw=prompt('أدخل كلمة مرورك الحالية لإنشاء كود استعادة جديد');if(!pw)return;
+  try{
+    const cur=(await net(db.ref('users_directory/'+P.key).once('value'))).val();
+    if(!await verifyPw(cur,pw))return toast('كلمة المرور غير صحيحة');
+    const rc=await mkRecovery();await db.ref('users_directory/'+P.key).update(rc.rec);P={...P,...rc.rec};
+    uaudit('إنشاء كود استعادة',P.key,{self:true});
+    $('mbody').innerHTML=`<h3>كود الاستعادة الجديد</h3><div dir="ltr" style="text-align:center;font-weight:800;font-size:20px;letter-spacing:2px;padding:14px;border:1px dashed var(--gold);border-radius:12px;user-select:all;word-break:break-all">${rc.code}</div><p style="color:var(--mut);font-size:13px">يظهر مرة واحدة فقط. احفظه في مكان آمن؛ أُبطل أي كود سابق.</p><p><button class="pri" onclick="$('modal').style.display='none';render()">حفظته</button></p>`;
+    $('modal').style.display='block';
+  }catch(x){toast('تعذر إنشاء الكود')}
 }
 
 /* ---------- Periods / reopen / support ---------- */
@@ -649,8 +859,8 @@ function periodsHTML(){
 }
 
 function auditActor(){return {uid:U.uid,username:P.key||'',name:P.name||'',support:!!P.as,at:Date.now()}}
-async function verifyAdminPassword(pw){const u=await getProfile(P.key);return !!(u&&u.salt&&u.hash&&await sha(u.salt+pw)===u.hash)}
-function downloadJSON(name,obj){const blob=new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500)}
+async function verifyAdminPassword(pw){const u=await getProfile(P.key);return !!(u&&await verifyPw(u,pw))}
+function downloadJSON(name,obj){return saveBlob(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}),name)}
 function editPeriodMeta(m){
  if(P.role!=='admin')return toast('للأدمن فقط');
  const old=D.months?.[m];if(!old)return;
@@ -780,10 +990,10 @@ const fcard=n=>Number(n||0).toLocaleString('en-US',{minimumFractionDigits:0,maxi
 const tmShort=ts=>{const d=new Date(ts),t=d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'});
   return d.toDateString()===new Date().toDateString()?t:d.toLocaleDateString('ar-EG',{day:'numeric',month:'short'})+' · '+t};
 function chartsHTML(){return `<details class="chd" ${innerWidth>760?'open':''} ontoggle="if(this.open)drawCharts()"><summary>الرسوم البيانية</summary><div class="charts">
+ <div class="pair"><div class="chb"><h4>المخصصات: الحصة والمصروف<small>أخضر = حصة · أحمر = مصروف</small></h4><div class="cv"><canvas id="c4"></canvas></div></div>
+ <div class="chb"><h4>أرصدة المحافظ والمديونيات<small>اضغط على حساب للتصفية</small></h4><div class="cv"><canvas id="c3"></canvas></div></div></div>
  <div class="chb w2"><h4>الدخل والمصروف اليومي مع الرصيد التراكمي<small>مرّر على الأعمدة لعرض التفاصيل</small></h4><div class="cv"><canvas id="c1"></canvas></div></div>
- <div class="pair"><div class="chb"><h4>توزيع المصروفات<small>اضغط على بند لتصفية الدفتر</small></h4><div class="cv"><canvas id="c2"></canvas></div></div>
- <div class="chb"><h4>المخصصات: الحصة والمصروف<small>أزرق = حصة · أحمر = مصروف</small></h4><div class="cv"><canvas id="c4"></canvas></div></div></div>
- <div class="chb w2"><h4>أرصدة المحافظ والمديونيات<small>اضغط على حساب للتصفية</small></h4><div class="cv"><canvas id="c3"></canvas></div></div></div></details>`}
+ <div class="chb w2 big"><h4>توزيع المصروفات<small>اضغط على بند لتصفية الدفتر · يشمل سداد الديون</small></h4><div class="cv"><canvas id="c2"></canvas></div></div></div></details>`}
 function salToggle(){
   const on=$('ft')?.value==='income'&&$('fsal')?.checked,bx=$('fsplit');if(!bx)return;bx.style.display=on?'':'none';
   if(!on)return;let sum=0;allocCats(D,ym).forEach(c=>sum+=parseFloat($('fs_'+c.id)?.value)||0);
@@ -818,9 +1028,7 @@ function homeHTML(){
     ${row('الصافي',fcard(inc-exp),cl(inc-exp))}
     ${row('الصرف اليومي المتبقي',avg===null?'—':fcard(avg))}
    </div>
-   ${allocHTML(L)}
-   <div class="sum-title">أرصدة المحافظ والمديونيات</div>
-   <div class="sum-grid">${walletRows||'<div class="sr"><span class="sl">لا توجد محافظ</span></div>'}</div>
+   ${(()=>{const ah=allocHTML(L),wb=`<div class="sum-title" style="font-size:12.5px">أرصدة المحافظ والمديونيات</div><div class="sum-grid">${walletRows||'<div class="sr"><span class="sl">لا توجد محافظ</span></div>'}</div>`;return ah?`<div class="sidepair"><div>${ah}</div><div>${wb}</div></div>`:wb})()}
   </div>`;
   const e=editId?L.find(t=>t.id===editId):null, act=ws.filter(w=>w.active!==false);
   const dv=e?new Date(e.ts-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16):new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16);
@@ -839,18 +1047,22 @@ function homeHTML(){
    <div id="fcatw" style="display:${(initialType==='expense'||isDebtPay(e))?'':'none'}"><label>المخصص (اختياري)</label><select id="fcat"><option value="">— بدون مخصص —</option>${allocCats(D,ym).map(c=>`<option value="${c.id}" ${e&&e.cat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
    <div id="fav" class="hint"></div><button class="pri" onclick="saveTx()">${e?'حفظ التعديل':'إضافة'}</button>${e?'<button onclick="go(\'journal\')">إلغاء</button>':''}</div></div>`:'';
   const qn=normTxt(F.q);
-  const all=L.filter(t=>(!F.w||t.wid===F.w||t.to===F.w)&&(!F.t||t.type===F.t||(F.t==='expense'&&isDebtPay(t)))&&(!qn||normTxt(t.desc).includes(qn))).reverse();
+  const cf=(F.c==='_none'||(F.c&&D.months?.[ym]?.cats?.[F.c]))?F.c:'';
+  const byCat=t=>!cf||(cf==='_none'?(!t.cat&&(t.type==='expense'||isDebtPay(t))):(t.cat===cf||(t.salary&&t.split&&(+t.split[cf]||0)>0)));
+  const all=L.filter(t=>(!F.w||t.wid===F.w||t.to===F.w)&&(!F.t||t.type===F.t||(F.t==='expense'&&isDebtPay(t)))&&byCat(t)&&(!qn||normTxt(t.desc).includes(qn))).reverse();
   const rows=showAllTx?all:all.slice(0,15);
   const nm=id=>esc((D.wallets||{})[id]?.name||'—');
   const filt=`<div class="grid" style="margin-bottom:10px">
    <select onchange="F.w=this.value;render()"><option value="">كل المحافظ</option>${ws.map(w=>`<option value="${w.id}" ${F.w===w.id?'selected':''}>${esc(w.name)}</option>`).join('')}</select>
    <select onchange="F.t=this.value;render()"><option value="">كل الأنواع</option>${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${F.t===k?'selected':''}>${v}</option>`).join('')}</select>
-   <input placeholder="بحث في الوصف" value="${esc(F.q)}" onchange="F.q=this.value;render()"><button onclick="F={w:'',t:'',q:''};showAllTx=false;render()">مسح الفلاتر</button></div>`;
+   <select onchange="F.c=this.value;render()"><option value="">كل المخصصات</option><option value="_none" ${cf==='_none'?'selected':''}>بدون مخصص</option>${allocCats(D,ym).map(c=>`<option value="${c.id}" ${cf===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
+    <input placeholder="بحث في الوصف" value="${esc(F.q)}" onchange="F.q=this.value;render()"><button onclick="F={w:'',t:'',q:'',c:''};showAllTx=false;render()">مسح الفلاتر</button></div>`;
   const list=rows.map(t=>{const dpay=isDebtPay(t),c=t.type==='income'?'pos':(t.type==='expense'||dpay)?'neg':t.type==='variance'?cl(t.amt):'',sg=t.type==='income'?'+':(t.type==='expense'||dpay)?'−':'';
     return `<details class="lr"><summary><span class="pill ${dpay?'expense':t.type}">${dpay?'سداد دين':TYPES[t.type]}</span><b class="amt ${c}">${sg}${fm(t.amt)}</b><span class="tm">${tmShort(t.ts)}</span></summary>
     <div class="ld"><div><small>المحفظة</small>${nm(t.wid)}${t.type==='transfer'?' ← '+nm(t.to):''}</div>
     <div><small>التاريخ والوقت</small>${new Date(t.ts).toLocaleString('ar-EG',{dateStyle:'medium',timeStyle:'short'})}</div>
     ${t.cat?`<div><small>المخصص</small>${esc(D.months?.[ym]?.cats?.[t.cat]?.name||'مخصص محذوف')}</div>`:''}
+    ${t.salary&&t.split?`<div class="full"><small>حصص المخصصات</small>${Object.entries(t.split).filter(([,v])=>+v>0).map(([k,v])=>esc(D.months?.[ym]?.cats?.[k]?.name||'مخصص محذوف')+' '+fm(v)).join(' · ')}</div>`:''}
     <div class="full"><small>البند / السبب</small>${esc(t.desc)||'—'}</div>
     ${o&&t.type!=='variance'?`<div class="full act"><button onclick="editId='${t.id}';view='journal';render();scrollTo(0,0)">تعديل</button><button class="dng" onclick="delTx('${t.id}')">حذف</button></div>`:''}</div></details>`}).join('')
     ||'<div class="empty" style="height:auto;padding:18px">لا توجد حركات مطابقة. أضف أول حركة من النموذج أعلاه.</div>';
