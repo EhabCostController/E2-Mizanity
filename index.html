@@ -4,8 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080c14">
-<link rel="icon" type="image/png" href="./icon.png?v=1">
-<link rel="apple-touch-icon" href="./icon.png?v=1">
+<link rel="manifest" href="manifest.json?v=2">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png?v=2">
+<link rel="icon" type="image/png" sizes="16x16" href="icons/icon-16.png?v=2">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=2">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=2">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ميزانيتي">
 
 <title>ميزانيتي — نظام ذكي لإدارة الإيرادات والمصاريف</title>
 
@@ -17,19 +23,49 @@
 
 <div id="login-wrap">
   <form id="login" onsubmit="return doLogin(event)">
-    <div class="logo"><img src="./icon.png" alt="ميزانيتي" onerror="this.remove();this.parentElement.textContent='ميزانيتي'"></div><div class="brand" style="text-align:center">ميزانيتي<small>نظام ذكي لإدارة الإيرادات والمصاريف</small></div>
+    <div class="logo"><img src="icons/icon-384.png" width="384" height="384" alt="ميزانيتي" onerror="this.remove();this.parentElement.textContent='ميزانيتي'"></div><div class="brand" style="text-align:center">ميزانيتي<small>نظام ذكي لإدارة الإيرادات والمصاريف</small></div>
     <div id="lnw" style="display:none"><label>الاسم</label><input id="ln"></div>
     <div><label>اسم المستخدم (حروف إنجليزية وأرقام)</label><input id="lm" required autocomplete="username" autocapitalize="none"></div>
     <div><label>كلمة المرور</label><input id="lp" type="password" required autocomplete="current-password"></div>
     <label class="remember-row"><input id="rememberMe" type="checkbox"> <span>البقاء مسجلاً على هذا الجهاز</span></label>
     <button class="pri" id="lb">دخول</button>
     <div id="lerr" class="neg"></div>
+    <div class="auth-links" id="alinks"><a href="#" onclick="showAuth('register');return false">إنشاء حساب جديد</a><span>·</span><a href="#" onclick="showAuth('forgot');return false">نسيت كلمة المرور؟</a></div>
   </form>
+  <form id="reg" class="authf" style="display:none" onsubmit="return doRegister(event)">
+    <div class="brand" style="text-align:center">إنشاء حساب جديد<small>يمكنك الدخول فور التسجيل</small></div>
+    <div><label>الاسم</label><input id="rn" required autocomplete="name"></div>
+    <div><label>اسم المستخدم (حروف إنجليزية وأرقام، 3 أحرف فأكثر)</label><input id="ru" required autocomplete="username" autocapitalize="none"></div>
+    <div><label>كلمة المرور (6 أحرف فأكثر)</label><input id="rp" type="password" required autocomplete="new-password"></div>
+    <div><label>تأكيد كلمة المرور</label><input id="rp2" type="password" required autocomplete="new-password"></div>
+    <label class="remember-row"><input id="rr" type="checkbox"> <span>البقاء مسجلاً على هذا الجهاز</span></label>
+    <button class="pri" id="rb">إنشاء الحساب</button>
+    <div id="rerr" class="neg"></div>
+    <div class="auth-links"><a href="#" onclick="showAuth('login');return false">لدي حساب بالفعل — تسجيل الدخول</a></div>
+  </form>
+  <form id="fp" class="authf" style="display:none" onsubmit="return doForgot(event)">
+    <div class="brand" style="text-align:center">استعادة كلمة المرور<small>باستخدام كود الاستعادة الخاص بحسابك</small></div>
+    <div><label>اسم المستخدم</label><input id="fu" required autocomplete="username" autocapitalize="none"></div>
+    <div><label>كود الاستعادة</label><input id="fc" required autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX" dir="ltr" style="text-align:center;letter-spacing:1px"></div>
+    <div><label>كلمة المرور الجديدة (6 أحرف فأكثر)</label><input id="fn" type="password" required autocomplete="new-password"></div>
+    <div><label>تأكيد كلمة المرور الجديدة</label><input id="fn2" type="password" required autocomplete="new-password"></div>
+    <button class="pri" id="fb">تعيين كلمة المرور</button>
+    <div id="ferr" class="neg"></div>
+    <div class="auth-links"><a href="#" onclick="reqAdminReset();return false">ليس لدي كود الاستعادة — اطلب من الأدمن</a></div>
+    <div class="auth-links"><a href="#" onclick="showAuth('login');return false">رجوع لتسجيل الدخول</a></div>
+  </form>
+  <div id="codebox" class="authf" style="display:none">
+    <div class="brand" style="text-align:center">كود استعادة حسابك<small>يظهر مرة واحدة فقط</small></div>
+    <div id="cbv" dir="ltr" style="text-align:center;font-weight:800;font-size:20px;letter-spacing:2px;padding:14px;border:1px dashed var(--gold);border-radius:12px;user-select:all;word-break:break-all"></div>
+    <p style="color:var(--mut);font-size:13px;margin:0">احفظ هذا الكود في مكان آمن. به تستطيع تعيين كلمة مرور جديدة إن نسيتها دون الرجوع للأدمن، ويُستبدل بكود جديد بعد كل استخدام.</p>
+    <button type="button" onclick="copyCode()">نسخ الكود</button>
+    <button type="button" class="pri" onclick="codeContinue()">حفظته — متابعة</button>
+  </div>
 </div>
 
 <div id="app">
   <nav>
-    <div class="bw"><div class="logo s"><img src="./icon.png" alt="ميزانيتي" onerror="this.remove();this.parentElement.textContent='ميزانيتي'"></div><div class="brand">ميزانيتي<small>نظام ذكي لإدارة الإيرادات والمصاريف</small></div></div>
+    <div class="bw"><div class="logo s"><img src="icons/icon-192.png" width="192" height="192" alt="ميزانيتي" onerror="this.remove();this.parentElement.textContent='ميزانيتي'"></div><div class="brand">ميزانيتي<small>نظام ذكي لإدارة الإيرادات والمصاريف</small></div></div>
     <button data-v="home" onclick="go('home')"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg><span>الرئيسية</span></button>
     <button data-v="journal" onclick="go('journal')"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>القيود</span></button>
     <button data-v="recycle" id="nr" onclick="go('recycle')" style="display:none"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6"/></svg><span>سلة المحذوفات</span></button>

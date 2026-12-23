@@ -1,6 +1,6 @@
 /* Service Worker: يخزّن الصفحة ويشغّلها بدون إنترنت. الأولوية للشبكة ثم الكاش. */
-const C='e2-finance-v2';
-self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>Promise.all(['./','./index.html','./icon.png'].map(u=>c.add(u).catch(()=>{})))));self.skipWaiting()});
+const C='e2-finance-v3';
+self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>Promise.all(['./','./index.html','./manifest.json','./icons/icon-192.png','./icons/icon-512.png'].map(u=>c.add(u).catch(()=>{})))));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{
   const r=e.request;
