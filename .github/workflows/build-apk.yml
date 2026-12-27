@@ -50,30 +50,44 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Apply custom app icon from repo if present
+      - name: Apply app icon (properly sized from icon.png)
         run: |
-          ICON_SRC=""
-          for f in icon.png app-icon.png assets/icon.png; do
-            if [ -f "$f" ]; then
-              ICON_SRC="$f"
-              break
-            fi
+          set -e
+          RES_DIR="android/app/src/main/res"
+          test -d assets/android
+          # قوالب بمقاسات صحيحة لكل كثافة: legacy 48-192px و adaptive foreground 108-432px بهامش أمان
+          for d in assets/android/mipmap-*; do
+            n=$(basename "$d")
+            mkdir -p "$RES_DIR/$n"
+            rm -f "$RES_DIR/$n"/ic_launcher.* "$RES_DIR/$n"/ic_launcher_round.* "$RES_DIR/$n"/ic_launcher_foreground.*
+            cp "$d"/*.png "$RES_DIR/$n/"
           done
+          # حذف أيقونة Capacitor الافتراضية (vector) حتى لا تتقدم على الأيقونة الحقيقية
+          rm -f "$RES_DIR/drawable-v24/ic_launcher_foreground.xml" "$RES_DIR/drawable/ic_launcher_foreground.xml" "$RES_DIR/drawable/ic_launcher_background.xml"
+          mkdir -p "$RES_DIR/values" "$RES_DIR/mipmap-anydpi-v26"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0A1221</color>\n</resources>\n' > "$RES_DIR/values/ic_launcher_background.xml"
+          for n in ic_launcher ic_launcher_round; do
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n' > "$RES_DIR/mipmap-anydpi-v26/$n.xml"
+          done
+          echo "Applied sized launcher icons from assets/android"
 
-          if [ -n "$ICON_SRC" ]; then
-            echo "Applying custom icon from: $ICON_SRC"
-            RES_DIR="android/app/src/main/res"
-            for d in "$RES_DIR"/mipmap-*; do
-              if [ -d "$d" ]; then
-                rm -f "$d"/ic_launcher.* "$d"/ic_launcher_round.* "$d"/ic_launcher_foreground.*
-                cp "$ICON_SRC" "$d/ic_launcher.png"
-                cp "$ICON_SRC" "$d/ic_launcher_round.png"
-                cp "$ICON_SRC" "$d/ic_launcher_foreground.png"
-              fi
-            done
-          else
-            echo "No custom icon found (icon.png). Using default icon."
-          fi
+      - name: Set app version
+        run: |
+          set -e
+          VN=$(node -p "require('./package.json').version")
+          RUN="${{ github.run_number }}"
+          F=android/app/build.gradle
+          sed -i -E "s/versionCode [0-9]+/versionCode ${RUN}/; s/versionName \"[^\"]*\"/versionName \"${VN} (${RUN})\"/" "$F"
+          grep -n "versionCode\|versionName" "$F"
+          grep -q "versionCode ${RUN}" "$F"
+          grep -q "versionName \"${VN} (${RUN})\"" "$F"
+          echo "APP_VERSION=${VN} (${RUN})" >> "$GITHUB_ENV"
+
+      - name: Use stable signing key (updates install over previous builds)
+        run: |
+          set -e
+          mkdir -p "$HOME/.android"
+          cp assets/signing/debug.keystore "$HOME/.android/debug.keystore"
 
       - name: Build Debug APK
         run: |
@@ -81,8 +95,29 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Verify version and icons inside the APK
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          AAPT2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          "$AAPT2" dump badging "$APK" | grep -E "^package:|^application-label:|^application-icon-" | tee /tmp/badging.txt
+          grep -q "versionName='${APP_VERSION}'" /tmp/badging.txt
+          rm -rf /tmp/apkx && mkdir -p /tmp/apkx && unzip -q -o "$APK" 'res/*' -d /tmp/apkx
+          python3 - <<'PY'
+          import glob,struct,sys
+          bad=0;n=0
+          for f in sorted(glob.glob('/tmp/apkx/**/ic_launcher*.png',recursive=True)):
+              w,h=struct.unpack('>II',open(f,'rb').read()[16:24]);n+=1
+              print(f.split('/tmp/apkx/')[1],str(w)+'x'+str(h))
+              if w>512:bad=1
+          print('launcher PNGs:',n)
+          sys.exit(1 if bad or n==0 else 0)
+          PY
+          echo "### Mizanity APK ${APP_VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/badging.txt | head -3 >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Mizanity-Android-APK
+          name: Mizanity-Android-APK-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
