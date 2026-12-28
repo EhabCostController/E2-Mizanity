@@ -224,7 +224,7 @@ function start(k,p,t){
     const ks=Object.keys(D.months||{}).sort();
     if(!ym||!ks.includes(ym))ym=ks.length?ks[ks.length-1]:null;
     render()});
-  let rs=null,h2,rr=null,h3,ps=null,h4;RR={};
+  let rs=null,h2,rr=null,h3,ps=null,h4,sw=null,h5;RR={};
   if(!sp){rs=ad?db.ref('support_requests'):db.ref('support_requests/'+k);
     h2=rs.on('value',s=>{SR=ad?(s.val()||{}):(s.val()?{[k]:s.val()}:{});navBadge();if(view==='support')render()});
     if(ad){rr=db.ref('pw_reset_requests');h3=rr.on('value',s=>{RR=s.val()||{};navBadge();if(view==='support'||view==='users')render()})}
@@ -233,7 +233,9 @@ function start(k,p,t){
     h4=ps.on('value',s=>{const v=s.val();if(!P||P.as||P.key!==k)return;
       if(!v||v.status==='disabled'||(v.hash&&P.hash&&v.hash!==P.hash)){toast(!v?'تم حذف هذا الحساب':v.status==='disabled'?'تم تعطيل هذا الحساب':'تم تغيير كلمة المرور؛ سجّل الدخول من جديد');logout();return}
       if(v.role!==P.role||v.name!==P.name)start(k,v)})}
-  off=()=>{r.off('value',h);if(rs)rs.off('value',h2);if(rr)rr.off('value',h3);if(ps)ps.off('value',h4)};
+  /* جلسة الدعم تنتهي فوراً إن أنهاها المستخدم أو لم تعد نشطة */
+  if(sp){sw=db.ref('support_requests/'+t);h5=sw.on('value',s=>{const v=s.val();if(!P||!P.as)return;if(!v||v.status!=='active'){toast('انتهت جلسة الدعم');start(P.key,P)}})}
+  off=()=>{r.off('value',h);if(rs)rs.off('value',h2);if(rr)rr.off('value',h3);if(ps)ps.off('value',h4);if(sw)sw.off('value',h5)};
   render();syncChip();
 }
 function navBadge(){if(!P||P.role!=='admin')return;const n=Object.values(SR).filter(x=>x.status==='open').length+Object.keys(RR||{}).length;$('nst').textContent='الدعم والمستخدمون'+(n?' ('+n+')':'')}
@@ -246,7 +248,7 @@ function logout(){SR={};RR={};pendingAuth=null;
 const wallets = () => Object.entries(D.wallets||{}).map(([id,w])=>({id,...w}));
 const txs = m => Object.entries((D.tx||{})[m]||{}).map(([id,t])=>({id,...t})).sort((a,b)=>a.ts-b.ts);
 function calc(m,list){
-  const mo=(D.months||{})[m]||{}, op=mo.opening||{}, R={};
+  const mo=(D.months||{})[m]||{}, op=effectiveOpening(m), R={};
   wallets().forEach(w=>R[w.id]={name:w.name,kind:w.kind==='debt'?'debt':'wallet',active:w.active!==false,open:+op[w.id]||0,in:0,out:0});
   (list||txs(m)).forEach(t=>{
     const a=+t.amt||0;
@@ -261,6 +263,10 @@ function calc(m,list){
 const isOpen = m => ((D.months||{})[m]||{}).status==='open';
 function latestClosedMonth(){return Object.keys(D.months||{}).filter(k=>D.months[k]?.status==='closed').sort().slice(-1)[0]||null}
 const canEditPeriod = m => isOpen(m)||(P?.role==='admin'&&latestClosedMonth()===m);
+const prevYM = m => {let [y,n]=m.split('-').map(Number);n--;if(n<1){n=12;y--}return y+'-'+String(n).padStart(2,'0')};
+/* الشهر الذي قبله شهر مفتوح (بعد إعادة فتح السابق): افتتاحيته = رصيد الشهر السابق الدفتري لحظياً، فأي قيد/تعديل فيه ينعكس تلقائياً دون المساس بعمليات هذا الشهر */
+function derivedOpening(k){const ms=D.months||{},pk=prevYM(k);if(ms[k]&&ms[pk]&&ms[pk].status==='open'){const R=calc(pk),o={};Object.entries(R).forEach(([id,r])=>o[id]=Math.round(r.book*100)/100);return o}return null}
+const effectiveOpening = k => derivedOpening(k)||((D.months||{})[k]||{}).opening||{};
 const nextYM = m => {let [y,n]=m.split('-').map(Number);n++;if(n>12){n=1;y++}return y+'-'+String(n).padStart(2,'0')};
 
 /* ---------- Render ---------- */
@@ -388,7 +394,7 @@ async function saveTx(){
   }
   try{
     const txId=editId||ref().push().key,up={};up['tx/'+ym+'/'+txId]=o;
-    if(old){let reason='تعديل حركة';if(!isOpen(ym)){reason=(prompt('سبب تعديل الحركة في فترة مغلقة (إجباري):')||'').trim();if(reason.length<3)return toast('اكتب سبباً واضحاً للتعديل');}up['auditLog/'+ref().push().key]={...auditActor(),action:'تعديل حركة',period:ym,transactionId:txId,reason,before:old,after:o};}
+    if(old){let reason='تعديل حركة';if(!isOpen(ym)){const aa=await askAction({title:'تعديل حركة في فترة مغلقة',reasonLabel:'سبب التعديل (إجباري)',reasonMin:3,reasonMax:1000,okText:'حفظ التعديل'});if(!aa)return;reason=aa.reason;}up['auditLog/'+ref().push().key]={...auditActor(),action:'تعديل حركة',period:ym,transactionId:txId,reason,before:old,after:o};}
     await ref().update(up);
     editId=null;toast('تم حفظ الحركة بنجاح');render();
   }catch(err){toast('تعذر حفظ الحركة؛ لم يتم تأكيد التعديل من قاعدة البيانات');console.error(err)}
@@ -458,7 +464,7 @@ new MutationObserver(fit).observe(document.body,{childList:true,subtree:true});
 
 /* ---------- Wallets ---------- */
 function walletsHTML(){
-  const o=isOpen(ym),op=((D.months||{})[ym]||{}).opening||{},ws=wallets();
+  const o=isOpen(ym),op=effectiveOpening(ym),ws=wallets();
   return `<div class="box"><h3>إدارة المحافظ والحسابات</h3>
   <div class="grid" style="margin-bottom:14px">
    <div><label>اسم الحساب الجديد</label><input id="nw" placeholder="مثال: حساب مديونية"></div>
@@ -496,6 +502,7 @@ function delCat(id){if(!canEditPeriod(ym))return toast('الفترة مغلقة'
 async function setOpening(id,value){
   if(!canEditPeriod(ym))return toast('لا يمكن تعديل رصيد هذه الفترة؛ يسمح للأدمن بأحدث فترة مغلقة فقط');
   if(!isOpen(ym))return toast('استخدم زر «تعديل الأرصدة» من صفحة الفترات لتسجيل فرق الأرصدة بأمان');
+  if(derivedOpening(ym))return toast('الرصيد الافتتاحي لهذا الشهر يُرحَّل تلقائياً من الشهر السابق المفتوح؛ عدّل حركات الشهر السابق بدلاً من ذلك');
   if(txs(ym).length)return toast('لا يمكن تعديل الرصيد الافتتاحي بعد تسجيل حركات في الشهر؛ استخدم تسوية موثقة بدلاً من ذلك');
   const n=Number(value);if(!Number.isFinite(n)||n<0){toast('الرصيد الافتتاحي يجب أن يكون رقماً صفرياً أو موجباً');render();return}
   try{await ref('months/'+ym+'/opening/'+id).set(Math.round(n*100)/100);toast('تم تحديث الرصيد الافتتاحي')}catch(e){toast('تعذر تحديث الرصيد الافتتاحي')}
@@ -526,8 +533,7 @@ function openClose(){
   if(!ent.length)return toast('أضف محفظة واحدة على الأقل قبل الإقفال');
   const nx=nextYM(ym),nxm=(D.months||{})[nx];
   if(nxm&&nxm.status==='closed')return toast('الشهر التالي '+nx+' مغلق بالفعل؛ راجع تسلسل الفترات قبل الإقفال');
-  if(nxm&&Object.keys((D.tx||{})[nx]||{}).length)return toast('الشهر التالي '+nx+' يحتوي على حركات؛ لا يمكن استبدال رصيده الافتتاحي');
-  if(nxm&&Object.values(nxm.opening||{}).some(v=>Math.abs(Number(v)||0)>0.005))return toast('الشهر التالي '+nx+' له أرصدة افتتاحية مسجلة؛ راجعها قبل الترحيل حتى لا تُستبدل');
+  const pvm=(D.months||{})[prevYM(ym)];if(pvm&&pvm.status==='open')return toast('أغلق الشهر السابق '+prevYM(ym)+' أولاً ثم أغلق هذا الشهر');
   $('mbody').innerHTML=`<h3>إغلاق ${ym} ومطابقة الأرصدة</h3><p style="color:var(--mut)">أدخل الرصيد الفعلي لكل محفظة، وقيمة الدين القائمة لكل حساب مديونية. لن يتم الإقفال إذا تُرك أي رصيد فارغاً. ستُسجّل الفروق كحركات تسوية مرتبطة بعملية الإقفال، ويُرحّل الرصيد الفعلي إلى ${nx}.</p>
   <div class="tw"><table><tr><th>الحساب</th><th>الرصيد الدفتري / الدين</th><th>الرصيد الفعلي / الدين القائم</th><th>الفرق</th></tr>
   ${ent.map(([id,r])=>`<tr><td>${esc(r.name)}</td><td>${fm(r.book)}</td><td><input type="number" min="0" step="0.01" required data-id="${id}" data-b="${r.book}" value="${Math.max(0,r.book).toFixed(2)}" oninput="calcDiff()"></td><td id="d_${id}"></td></tr>`).join('')}</table></div>
@@ -536,7 +542,7 @@ function openClose(){
   ${isEarly(ym)?'<p class="neg" style="margin:0 0 10px;font-size:13.5px">هذا الشهر لم ينتهِ بعد. قفله الآن يُعدّ قفلاً مبكراً، وبعد القفل لا يعيد فتحه إلا الأدمن.</p>':'<p style="margin:0 0 10px;font-size:13.5px;color:var(--mut)">بعد القفل لا يعيد فتح الشهر إلا الأدمن.</p>'}
   <label style="display:flex;gap:10px;align-items:flex-start;color:var(--tx);font-size:14px;cursor:pointer"><input type="checkbox" id="cc" style="width:20px;height:20px;margin-top:2px;flex:none"><span>أنا متأكد من رغبتي في قفل شهر ${ym}${isEarly(ym)?' قبل موعده (نهاية الشهر)':''}</span></label>
   <div style="margin-top:10px"><label>${isEarly(ym)?'سبب القفل المبكر (إجباري)':'ملاحظة على القفل (اختياري)'}</label><input id="cr" maxlength="200"></div>
-  <h3 style="font-size:15px;margin-top:16px">التأكيد الثاني: كلمة مرور حسابك</h3><input type="password" id="cp" autocomplete="current-password" placeholder="كلمة المرور"><div id="cerr" class="neg" style="margin-top:8px;font-size:13.5px;min-height:18px"></div></div>
+  <h3 style="font-size:15px;margin-top:16px">التأكيد الثاني: كلمة مرور حسابك</h3><div style="display:flex;gap:6px"><input type="password" id="cp" autocomplete="current-password" placeholder="كلمة المرور" style="flex:1"><button type="button" onclick="togglePw('cp',this)">إظهار</button></div><div id="cerr" class="neg" style="margin-top:8px;font-size:13.5px;min-height:18px"></div></div>
   <p style="display:flex;gap:8px;margin-top:12px"><button class="pri" onclick="confirmClose()">تأكيد الإغلاق</button><button onclick="$('modal').style.display='none'">إلغاء</button></p>`;
   $('modal').style.display='block';cfail=0;calcDiff();
 }
@@ -546,6 +552,34 @@ function calcDiff(){
     c.className=cl(d);c.textContent=!i.value?'أدخل الرصيد الفعلي':d>0?'زيادة / فائض '+fm(d):d<0?'عجز / نقص '+fm(-d):'مطابق تماماً';
   });
 }
+const togglePw=(id,b)=>{const e=$(id);if(!e)return;const hide=e.type==='password';e.type=hide?'text':'password';b.textContent=hide?'إخفاء':'إظهار'};
+/* نافذة تأكيد موحّدة: حقل السبب نص واضح، وحقل كلمة المرور type=password دائماً (زر الإظهار مقفول افتراضياً).
+   كلمة المرور لا تُخزَّن في أي متغير عام/حالة/سجل، وتُمسح من الحقل فور القراءة. */
+function askAction(o){
+  return new Promise(res=>{
+    $('mbody').innerHTML=`<h3>${esc(o.title)}</h3>${o.intro?`<p style="color:var(--mut);font-size:13.5px">${esc(o.intro)}</p>`:''}
+    ${o.reasonLabel?`<div><label>${esc(o.reasonLabel)}</label><textarea id="aa_r" rows="${o.reasonRows||3}" maxlength="${o.reasonMax||1000}"></textarea></div>`:''}
+    ${o.needPassword?`<div style="margin-top:10px"><label>${esc(o.pwLabel||'كلمة مرور حسابك للتأكيد')}</label><div style="display:flex;gap:6px"><input id="aa_p" type="password" autocomplete="current-password" style="flex:1"><button type="button" onclick="togglePw('aa_p',this)">إظهار</button></div></div>`:''}
+    <div id="aa_e" class="neg" style="margin-top:8px;font-size:13.5px;min-height:18px"></div>
+    <p style="display:flex;gap:8px;margin-top:12px"><button id="aa_ok" class="${o.danger?'dng':'pri'}">${esc(o.okText||'تأكيد')}</button><button id="aa_no">إلغاء</button></p>`;
+    $('modal').style.display='block';let tries=0,busy=false;
+    const err=m=>{$('aa_e').textContent=m||''};
+    const fin=v=>{if(o.needPassword)$('aa_p').value='';$('modal').style.display='none';res(v)};
+    $('aa_no').onclick=()=>fin(null);
+    $('aa_ok').onclick=async()=>{
+      if(busy)return;err('');
+      const reason=o.reasonLabel?$('aa_r').value.trim():'',password=o.needPassword?$('aa_p').value:'';
+      if(o.reasonLabel&&(reason.length<(o.reasonMin||0)||reason.length>(o.reasonMax||1000)))return err('السبب يجب أن يكون من '+(o.reasonMin||0)+' إلى '+(o.reasonMax||1000)+' حرفاً');
+      if(o.needPassword&&!password)return err('أدخل كلمة المرور للتأكيد');
+      busy=true;
+      try{const bad=o.verify?await o.verify({password}):null;
+        if(bad){tries++;if(o.needPassword)$('aa_p').value='';busy=false;if(tries>=5){toast('تم قفل المحاولات؛ أعد المحاولة لاحقاً');return fin(null)}return err(bad+' (المحاولة '+tries+' من 5)')}
+      }catch(e){busy=false;return err('تعذر التحقق. تحقق من الاتصال')}
+      fin({reason,password});
+    };
+  });
+}
+const pwVerify=async v=>{try{return await verifyAdminPassword(v.password)?null:'كلمة المرور غير صحيحة'}catch(e){return 'تعذر التحقق'}};
 let cfail=0;
 const cerr=m=>{$('cerr').textContent=m;return false};
 const isEarly=m=>{const [y,n]=m.split('-').map(Number);return Date.now()<new Date(y,n,1).getTime()};
@@ -559,12 +593,11 @@ async function confirmClose(){
   const inputs=[...document.querySelectorAll('#mbody input[data-id]')];
   if(!inputs.length)return cerr('لا توجد محافظ لمطابقة أرصدتها.');
   for(const i of inputs){if(i.value.trim()===''||!Number.isFinite(Number(i.value))||Number(i.value)<0)return cerr('أدخل رصيداً فعلياً صحيحاً وغير سالب لكل المحافظ.');}
-  const u=await getProfile(P.key);
-  if(!u||!await verifyPw(u,pw)){cfail++;return cerr('كلمة المرور غير صحيحة'+(cfail>=5?'. تم قفل المحاولات.':' (المحاولة '+cfail+' من 5).'));}
+  const u=await getProfile(P.key),pwOk=!!u&&await verifyPw(u,pw);$('cp').value='';
+  if(!pwOk){cfail++;return cerr('كلمة المرور غير صحيحة'+(cfail>=5?'. تم قفل المحاولات.':' (المحاولة '+cfail+' من 5).'));}
   const R=calc(ym),up={},closing={},opening={},nx=nextYM(ym),nxm=(D.months||{})[nx];
   if(nxm&&nxm.status==='closed')return cerr('الشهر التالي مغلق بالفعل؛ لا يمكن الترحيل إليه.');
-  if(nxm&&Object.keys((D.tx||{})[nx]||{}).length)return cerr('الشهر التالي يحتوي على حركات؛ لن يتم استبدال افتتاحيته.');
-  if(nxm&&Object.values(nxm.opening||{}).some(v=>Math.abs(Number(v)||0)>0.005))return cerr('الشهر التالي له أرصدة افتتاحية مسجلة؛ لن نستبدلها تلقائياً. راجع الفترات أولاً.');
+  {const pvm=(D.months||{})[prevYM(ym)];if(pvm&&pvm.status==='open')return cerr('أغلق الشهر السابق '+prevYM(ym)+' أولاً.');}
   const actuals={};inputs.forEach(i=>actuals[i.dataset.id]=Math.round(Number(i.value)*100)/100);
   const closeAt=Date.now();
   for(const [id,r] of Object.entries(R)){
@@ -580,7 +613,7 @@ async function confirmClose(){
   up['months/'+ym+'/closes/'+ref().push().key]={ts:closeAt,by:P.name+(P.as?' (دعم)':''),early,reason:why};
   up['months/'+ym+'/closedAt']=closeAt;up['months/'+ym+'/closing']=closing;
   const cp={};Object.entries((D.months?.[ym]||{}).cats||{}).forEach(([k,c])=>cp[k]={name:c.name,order:c.order||0});
-  if(nxm){up['months/'+nx+'/opening']=opening;if(!nxm.cats&&Object.keys(cp).length)up['months/'+nx+'/cats']=cp}else up['months/'+nx]={status:'open',opening,...(Object.keys(cp).length?{cats:cp}:{})};
+  if(nxm){Object.entries(opening).forEach(([id,a])=>{up['months/'+nx+'/opening/'+id]=a});if(!nxm.cats&&Object.keys(cp).length)up['months/'+nx+'/cats']=cp}else up['months/'+nx]={status:'open',opening,...(Object.keys(cp).length?{cats:cp}:{})};
   try{await ref().update(up);ym=nx;$('modal').style.display='none';toast('تم إغلاق '+(Object.keys(closing).length)+' محفظة وترحيل الأرصدة إلى '+nx)}
   catch(err){cerr('تعذر تأكيد الإقفال من قاعدة البيانات؛ لم نعتبر العملية ناجحة.');console.error(err)}
 }
@@ -830,7 +863,8 @@ async function changeOwnPw(){
 }
 async function newRecovery(){
   if(!P||P.as)return;if(!navigator.onLine)return toast(NEEDNET);
-  const pw=prompt('أدخل كلمة مرورك الحالية لإنشاء كود استعادة جديد');if(!pw)return;
+  const aa=await askAction({title:'إنشاء كود استعادة جديد',intro:'أدخل كلمة مرورك الحالية للتأكيد. سيُبطل الكود الجديد أي كود سابق.',needPassword:true,okText:'إنشاء الكود',verify:async v=>{try{const cu=(await db.ref('users_directory/'+P.key).once('value')).val();return await verifyPw(cu,v.password)?null:'كلمة المرور غير صحيحة'}catch(e){return 'تعذر التحقق'}}});
+  if(!aa)return;const pw=aa.password;
   try{
     const cur=(await net(db.ref('users_directory/'+P.key).once('value'))).val();
     if(!await verifyPw(cur,pw))return toast('كلمة المرور غير صحيحة');
@@ -843,7 +877,9 @@ async function newRecovery(){
 
 /* ---------- Periods / reopen / support ---------- */
 const canReopen=()=>P&&P.role==='admin';
-const ST={open:'بانتظار الدعم',active:'جلسة دعم نشطة',done:'تم الحل'};
+const ST={open:'بانتظار الدعم',active:'جلسة دعم نشطة',done:'تم الحل',expired:'انتهت الصلاحية'};
+const SUP_TTL=24*3600e3;
+const supLive=r=>!!r&&r.status==='open'&&!r.usedAt&&Date.now()<=(r.ts||0)+SUP_TTL;
 const dts=t=>new Date(t).toLocaleString('ar-EG',{dateStyle:'short',timeStyle:'short'});
 function periodsHTML(){
   const ks=Object.keys(D.months||{}).sort().reverse(),can=canReopen(),latest=latestClosedMonth(),lg=[];
@@ -852,7 +888,7 @@ function periodsHTML(){
   return `<div class="box"><h3>الفترات</h3><div class="tw"><table><tr><th>الشهر</th><th>الحالة</th><th>إجمالي الدفتري</th><th>مرات إعادة الفتح</th><th>إجراءات الأدمن</th></tr>
   ${ks.map(k=>{const m=D.months[k],o=m.status==='open',tot=Object.values(calc(k)).reduce((a,r)=>a+r.book,0);
    return `<tr><td>${esc(m.label||k)}<small style="display:block;color:var(--mut)">${esc(m.displayDate||k)}</small></td><td><span class="badge ${o?'open':'closed'}">${o?'مفتوح':'مغلق'}</span></td><td>${fm(tot)}</td><td>${Object.keys(m.reopens||{}).length}</td>
-   <td><button onclick="ym='${k}';go('home')">عرض</button> ${can?`<button onclick="editPeriodMeta('${k}')">تعديل الاسم/التاريخ</button> <button class="dng" onclick="deletePeriodFlow('${k}')">حذف الفترة</button> ${!o&&latest===k?`<button onclick="editPeriodBalances('${k}')">تعديل الأرصدة</button>`:''} ${!o&&latest===k?`<button onclick="reopenMonth('${k}')">إعادة فتح</button>`:''}`:''}</td></tr>`}).join('')}</table></div>
+   <td><button onclick="ym='${k}';go('home')">عرض</button> ${can?`<button onclick="editPeriodMeta('${k}')">تعديل الاسم/التاريخ</button> <button class="dng" onclick="deletePeriodFlow('${k}')">حذف الفترة</button> ${!o&&latest===k?`<button onclick="editPeriodBalances('${k}')">تعديل الأرصدة</button>`:''} ${!o?(reopenCheck(k)?'<small style="color:var(--mut)">لا تُفتح: يوجد شهر لاحق مقفل</small>':`<button onclick="reopenMonth('${k}')">إعادة فتح</button>`):''}`:''}</td></tr>`}).join('')}</table></div>
   ${can?'<p style="color:var(--mut);font-size:13px">الأدمن يستطيع تعديل بيانات الفترات المفتوحة. أحدث فترة مغلقة فقط تقبل تعديل الحركات والأرصدة؛ تعديل الأرصدة يسجل قيد «فرق أرصدة» ويرحّل الأثر للفترات التالية. الفترات المغلقة الأقدم يقتصر تعديلها على الاسم/التاريخ.</p>':'<p style="color:var(--mut);font-size:13px">إدارة الفترات وتعديلها متاحة للأدمن فقط.</p>'}</div>
   <div class="box"><h3>سجل الإغلاق وإعادة الفتح والتعديلات</h3><div class="tw"><table><tr><th>الشهر</th><th>الإجراء</th><th>التاريخ</th><th>بواسطة</th><th>السبب / الملاحظة</th></tr>
   ${lg.map(r=>`<tr><td>${r.k}</td><td>${r.act}</td><td>${dts(r.ts)}</td><td>${esc(r.by)}</td><td style="white-space:normal">${esc(r.reason)}</td></tr>`).join('')||'<tr><td colspan="5" style="color:var(--mut)">لا يوجد سجل بعد.</td></tr>'}</table></div></div>`;
@@ -892,9 +928,8 @@ async function editPeriodBalances(m){
 async function deletePeriodFlow(m){
  if(P.role!=='admin')return toast('حذف الفترات للأدمن فقط');
  const mo=D.months?.[m];if(!mo)return toast('الفترة غير موجودة');
- const reason=(prompt('اكتب سبب حذف الفترة (من 50 إلى 5000 حرف):')||'').trim();if(reason.length<50||reason.length>5000)return toast('سبب الحذف يجب أن يكون من 50 إلى 5000 حرف');
- const pw=prompt('أدخل كلمة مرور حساب الأدمن لتأكيد الحذف:');if(!pw)return toast('تم إلغاء الحذف');
- try{if(!await verifyAdminPassword(pw))return toast('كلمة المرور غير صحيحة');}catch(e){return toast('تعذر التحقق من كلمة المرور')}
+ const aa=await askAction({title:'حذف الفترة '+m,intro:'ستُنقل الفترة إلى سلة المحذوفات ويمكن استعادتها، وستُجهَّز نسخة JSON كاملة.',reasonLabel:'سبب حذف الفترة (من 50 إلى 5000 حرف)',reasonMin:50,reasonMax:5000,reasonRows:5,needPassword:true,okText:'متابعة الحذف',danger:true,verify:pwVerify});
+ if(!aa)return;const reason=aa.reason;
  const snapshot={period:m,month:mo,transactions:(D.tx||{})[m]||{},wallets:D.wallets||{},relatedAudit:Object.fromEntries(Object.entries(D.auditLog||{}).filter(([k,v])=>v.period===m)),capturedAt:Date.now(),ownerUid:U.uid,reason,actor:auditActor(),schema:'E2-period-backup-v1'};
  downloadJSON('E2-Backup-Period-'+m+'.json',snapshot);
  if(!confirm('تم تجهيز نسخة JSON كاملة للتنزيل. تأكد من حفظها على جهازك. بعد التأكيد ستُنقل الفترة إلى سلة المحذوفات ولن تُحذف نهائياً. هل حفظت النسخة وتريد المتابعة؟'))return;
@@ -910,47 +945,53 @@ function recycleHTML(){
 }
 async function restoreRecycle(id){
  if(P.role!=='admin')return toast('للأدمن فقط');const x=D.recycleBin?.[id];if(!x)return toast('العنصر غير موجود');
+ const aa=await askAction({title:'استعادة من سلة المحذوفات',intro:'ستعود العملية بأثرها المحاسبي مرة واحدة فقط.',reasonLabel:'سبب الاستعادة (إجباري، 3 أحرف على الأقل)',reasonMin:3,reasonMax:1000,needPassword:true,okText:'استعادة',verify:pwVerify});
+ if(!aa)return;const why=aa.reason;
  if(x.type==='period'){
   const m=x.originalPeriod;if(D.months?.[m])return toast('توجد فترة نشطة بنفس الشهر؛ لا يمكن الاستعادة فوقها');
   const up={};up['months/'+m]=x.snapshot.month;up['tx/'+m]=x.snapshot.transactions||{};up['recycleBin/'+id]=null;
-  up['auditLog/'+ref().push().key]={...auditActor(),action:'استعادة فترة من سلة المحذوفات',period:m,recycleId:id,reason:'استعادة'};
+  up['auditLog/'+ref().push().key]={...auditActor(),action:'استعادة فترة من سلة المحذوفات',period:m,recycleId:id,reason:why};
   try{await ref().update(up);ym=m;toast('تمت استعادة الفترة وحركاتها بالكامل');render()}catch(e){toast('تعذرت الاستعادة')}
- }else if(x.type==='wallet'){if(D.wallets?.[x.originalId])return toast('توجد محفظة بنفس المعرف؛ لا يمكن الاستعادة فوقها');const up={};up['wallets/'+x.originalId]=x.wallet;up['recycleBin/'+id]=null;up['auditLog/'+ref().push().key]={...auditActor(),action:'استعادة محفظة من سلة المحذوفات',walletId:x.originalId,recycleId:id};try{await ref().update(up);toast('تمت استعادة المحفظة');render()}catch(e){toast('تعذرت الاستعادة')}}else if(x.type==='transaction'){const m=x.originalPeriod;if(!D.months?.[m])return toast('الفترة الأصلية غير موجودة؛ استعد الفترة أولاً');if(D.tx?.[m]?.[x.originalId])return toast('توجد حركة بنفس المعرف؛ لا يمكن الاستعادة فوقها');const up={};up['tx/'+m+'/'+x.originalId]=x.transaction;up['recycleBin/'+id]=null;up['auditLog/'+ref().push().key]={...auditActor(),action:'استعادة حركة من سلة المحذوفات',period:m,transactionId:x.originalId,recycleId:id};try{await ref().update(up);toast('تمت استعادة الحركة');render()}catch(e){toast('تعذرت الاستعادة')}}else toast('نوع العنصر غير مدعوم للاستعادة حالياً');
+ }else if(x.type==='wallet'){if(D.wallets?.[x.originalId])return toast('توجد محفظة بنفس المعرف؛ لا يمكن الاستعادة فوقها');const up={};up['wallets/'+x.originalId]=x.wallet;up['recycleBin/'+id]=null;up['auditLog/'+ref().push().key]={...auditActor(),action:'استعادة محفظة من سلة المحذوفات',walletId:x.originalId,recycleId:id,reason:why};try{await ref().update(up);toast('تمت استعادة المحفظة');render()}catch(e){toast('تعذرت الاستعادة')}}else if(x.type==='transaction'){const m=x.originalPeriod;if(!D.months?.[m])return toast('الفترة الأصلية غير موجودة؛ استعد الفترة أولاً');if(D.tx?.[m]?.[x.originalId])return toast('توجد حركة بنفس المعرف؛ لا يمكن الاستعادة فوقها');const up={};up['tx/'+m+'/'+x.originalId]=x.transaction;up['recycleBin/'+id]=null;up['auditLog/'+ref().push().key]={...auditActor(),action:'استعادة حركة من سلة المحذوفات',period:m,transactionId:x.originalId,recycleId:id,reason:why};try{await ref().update(up);toast('تمت استعادة الحركة');render()}catch(e){toast('تعذرت الاستعادة')}}else toast('نوع العنصر غير مدعوم للاستعادة حالياً');
 }
 async function purgeRecycle(id){
  if(P.role!=='admin')return toast('للأدمن فقط');const x=D.recycleBin?.[id];if(!x)return;
- const reason=(prompt('سبب الحذف النهائي (إجباري، 10 أحرف على الأقل):')||'').trim();if(reason.length<10)return toast('اكتب سبباً واضحاً');
- const pw=prompt('كلمة مرور الأدمن للحذف النهائي:');if(!pw)return;
- try{if(!await verifyAdminPassword(pw))return toast('كلمة المرور غير صحيحة');if(!confirm('هذا حذف نهائي لا يمكن التراجع عنه. متابعة؟'))return;
+ const aa=await askAction({title:'حذف نهائي من سلة المحذوفات',intro:'هذا الحذف لا يمكن التراجع عنه.',reasonLabel:'سبب الحذف النهائي (إجباري، 10 أحرف على الأقل)',reasonMin:10,reasonMax:1000,needPassword:true,okText:'حذف نهائي',danger:true,verify:pwVerify});
+ if(!aa)return;const reason=aa.reason;
+ try{
   const up={};up['recycleBin/'+id]=null;up['auditLog/'+ref().push().key]={...auditActor(),action:'حذف نهائي من سلة المحذوفات',recycleId:id,period:x.originalPeriod||'',reason};await ref().update(up);toast('تم الحذف النهائي وتسجيله');render();
  }catch(e){toast('تعذر الحذف النهائي');console.error(e)}
 }
 
+/* قاعدة إعادة الفتح التتابعية: لا يُفتح شهر إذا وُجد بعده شهر مقفل. الشهر السابق مباشرة مسموح ما دام الحالي مفتوحاً. */
+function reopenCheck(m){
+  const ms=D.months||{},mo=ms[m];if(!mo||mo.status!=='closed')return 'الشهر غير مغلق أو غير موجود';
+  const later=Object.keys(ms).filter(k=>k>m&&ms[k].status==='closed').sort()[0];
+  if(later)return 'لا يمكن إعادة فتح '+m+' لأن الشهر اللاحق '+later+' مقفل. إعادة الفتح متاحة للشهر السابق مباشرة فقط ما دام الشهر الحالي مفتوحاً.';
+  return null;
+}
 async function reopenMonth(m){
   if(!canReopen())return toast('إعادة الفتح للأدمن فقط');
-  const target=U.uid,months=D.months||{},mo=months[m];
-  if(!mo||mo.status!=='closed')return toast('الشهر غير مغلق أو غير موجود');
-  if(Object.entries(months).some(([k,v])=>k>m&&v.status==='closed'))return toast('أعد فتح أحدث شهر مغلق أولاً');
-  const nx=nextYM(m),next=months[nx],targetData=D;
-  if(next&&next.status==='closed')return toast('الشهر التالي مغلق؛ أعد فتحه أولاً');
-  if(next&&Object.keys((targetData.tx||{})[nx]||{}).length)return toast('الشهر التالي يحتوي على حركات؛ لا يمكن حذفه أو تغيير افتتاحيته');
-  if(next&&Object.values(next.opening||{}).some(v=>Math.abs(Number(v)||0)>0.005))return toast('الشهر التالي يحتوي على أرصدة افتتاحية؛ لن نحذفه حتى لا نفقد بياناته');
-  const why=(prompt('سبب إعادة فتح '+m+' (إجباري)')||'').trim();
-  if(why.length<3)return toast('لا بد من كتابة سبب واضح (3 أحرف على الأقل)');
-  if(!confirm('سيُعاد فتح '+m+'، وسيتم إلغاء تسويات الإقفال المرتبطة به فقط، وحذف الشهر التالي إذا كان فارغاً. هل تريد المتابعة؟'))return;
-  const base='users/'+target+'/',up={},closing=mo.closing||{},txMonth=(targetData.tx||{})[m]||{};
+  const bad=reopenCheck(m);if(bad)return toast(bad);
+  const nx=nextYM(m),aa=await askAction({title:'إعادة فتح '+m,intro:(D.months?.[nx]?'سيبقى الشهر '+nx+' بجميع عملياته، ويُحدَّث رصيده الافتتاحي تلقائياً مع أي تعديل في '+m+'. ':'')+'ستُلغى تسويات الإقفال المرتبطة بـ '+m+' فقط.',reasonLabel:'سبب إعادة الفتح (إجباري، 3 أحرف على الأقل)',reasonMin:3,reasonMax:1000,needPassword:true,okText:'إعادة الفتح',verify:pwVerify});
+  if(!aa)return;const why=aa.reason;
+  const bad2=reopenCheck(m);if(bad2)return toast(bad2);
+  const target=U.uid,months=D.months||{},mo=months[m],next=months[nx];
+  const base='users/'+target+'/',up={},closing=mo.closing||{},txMonth=(D.tx||{})[m]||{},removed=new Set();
   Object.entries(txMonth).forEach(([id,x])=>{
-    if(x.closeAdjustment===true&&x.closeFor===m){up[base+'tx/'+m+'/'+id]=null;return;}
+    if(x.closeAdjustment===true&&x.closeFor===m){removed.add(id);return}
     const c=closing[x.wid];
-    if(x.type==='variance'&&x.desc==='فروق أرصدة'&&c&&Math.abs((Number(x.amt)||0)-(Number(c.diff)||0))<0.005){up[base+'tx/'+m+'/'+id]=null;}
+    if(x.type==='variance'&&x.desc==='فروق أرصدة'&&c&&Math.abs((Number(x.amt)||0)-(Number(c.diff)||0))<0.005)removed.add(id);
   });
+  removed.forEach(id=>{up[base+'tx/'+m+'/'+id]=null});
   up[base+'months/'+m+'/status']='open';up[base+'months/'+m+'/closing']=null;up[base+'months/'+m+'/closedAt']=null;
-  if(next)up[base+'months/'+nx]=null;
+  /* الشهر التالي لا يُحذف ولا تُمس حركاته؛ افتتاحيته المخزّنة تُحدَّث إلى رصيد الشهر المُعاد فتحه (وتُشتق لحظياً بعدها) */
+  if(next){const R2=calc(m,txs(m).filter(t=>!removed.has(t.id)));Object.entries(R2).forEach(([id,r])=>{up[base+'months/'+nx+'/opening/'+id]=Math.round(r.book*100)/100})}
   up[base+'months/'+m+'/reopens/'+ref().push().key]={ts:Date.now(),by:P.name+(P.as?' (دعم)':''),reason:why};
   try{
     await W(Object.fromEntries(Object.entries(up).map(([k,v])=>[k.slice(base.length),v])));
-    if(target===U.uid){ym=m;go('home')}else{loadPeriods()}
-    toast('تمت إعادة فتح '+m+' مع الحفاظ على الحركات غير المرتبطة بالإقفال');
+    ym=m;go('home');
+    toast('تمت إعادة فتح '+m+(next?' مع الإبقاء على عمليات '+nx+' وتحديث افتتاحيته تلقائياً':''));
   }catch(err){toast('تعذر إعادة فتح الشهر؛ لم يتم تأكيد العملية');console.error(err)}
 }
 function supportHTML(){
@@ -959,11 +1000,12 @@ function supportHTML(){
     return `<div class="box"><h3>طلبات دعم المستخدمين</h3><div class="tw"><table><tr><th>المستخدم</th><th>التاريخ</th><th>الرسالة</th><th>الحالة</th><th></th></tr>
     ${L.map(([k,r])=>`<tr><td>${esc(r.name)} <small style="color:var(--mut)">${esc(k)}</small></td><td>${dts(r.ts)}</td><td style="white-space:normal">${esc(r.msg)}</td>
     <td><span class="pill ${r.status==='open'?'expense':r.status==='active'?'transfer':'income'}">${ST[r.status]||''}</span></td>
-    <td><button class="pri" onclick="enterSupport('${k}')">الدخول لحسابه</button> <button onclick="doneSupport('${k}')">تم الحل</button></td></tr>`).join('')||'<tr><td colspan="5" style="color:var(--mut)">لا توجد طلبات دعم.</td></tr>'}</table></div>
-    <p style="color:var(--mut);font-size:13px">«الدخول لحسابه» يفتح بيانات المستخدم داخل حسابك لتعدّل أي شيء، ثم «إنهاء الدعم» يرجّعك لحسابك.</p></div>`;
+    <td>${supLive(r)?`<button class="pri" onclick="enterSupport('${k}')">الدخول لحسابه (مرة واحدة)</button>`:`<small style="color:var(--mut)">${r.status==='active'?'الإذن مستهلك — جلسة منفّذة':r.status==='open'?'انتهت صلاحية الطلب':'الإذن غير متاح'}</small>`} ${r.status==='open'||r.status==='active'?`<button onclick="doneSupport('${k}')">تم الحل</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5" style="color:var(--mut)">لا توجد طلبات دعم.</td></tr>'}</table></div>
+    <p style="color:var(--mut);font-size:13px">«الدخول لحسابه» مسموح مرة واحدة فقط لكل طلب (صلاحيته 24 ساعة)، ويُستهلك الإذن بمجرد الدخول؛ للدخول مجدداً يجب أن يرسل المستخدم طلباً جديداً. يرجّعك «إنهاء الدعم» لحسابك.</p></div>`;
   }
   const r=SR[U.uid];
   return `<div class="box"><h3>طلب دعم من الأدمن</h3>
+  ${r&&r.status==='active'?`<div class="box" style="border-color:var(--gold)"><b>جلسة دعم نشطة على حسابك الآن.</b> <button class="dng" onclick="userEndSupport()">إنهاء جلسة الدعم</button></div>`:''}
   ${r?`<p>آخر طلب: <span class="pill ${r.status==='open'?'expense':r.status==='active'?'transfer':'income'}">${ST[r.status]||''}</span> — ${dts(r.ts)}<br><span style="color:var(--mut)">${esc(r.msg)}</span></p>`:''}
   <div class="grid"><div style="grid-column:1/-1"><label>اشرح المشكلة (مثلاً: أريد إعادة فتح شهر كذا لأن…)</label><input id="sm2"></div>
   <button class="pri" onclick="sendSupport()">إرسال الطلب</button></div></div>`;
@@ -974,14 +1016,38 @@ async function sendSupport(){if(!navigator.onLine)return toast(NEEDNET);
   if((SR[U.uid]||{}).status==='active')return toast('هناك جلسة دعم نشطة حالياً');
   await db.ref('support_requests/'+U.uid).set({ts:Date.now(),name:P.name,msg:m,status:'open'});toast('تم إرسال الطلب للأدمن');
 }
+function supportAudit(t,action,extra){try{const at=Date.now();
+  db.ref('user_audit').push({ts:at,by:P.key,action,target:t,...(extra||{})});
+  db.ref('users/'+t+'/auditLog').push({at,uid:t,username:P.key,name:P.name,support:true,action,...(extra||{})})}catch(e){}}
+/* إذن الدخول لحساب مستخدم: استخدام واحد (معاملة ذرية) وصلاحية 24 ساعة، وكل محاولة تُسجَّل */
 async function enterSupport(t){if(!navigator.onLine)return toast(NEEDNET);
-  if(P.role!=='admin')return;
-  await db.ref('support_requests/'+t).update({status:'active'});
-  start(P.key,P,t);
+  if(!await adminOk())return;
+  const stamp=Date.now();
+  const tr=await db.ref('support_requests/'+t).transaction(cur=>{
+    if(cur===null)return cur;
+    if(cur.status!=='open'||cur.usedAt)return;
+    if(stamp>(cur.ts||0)+SUP_TTL)return;
+    return {...cur,status:'active',usedAt:stamp,usedBy:P.key};
+  });
+  const v=tr.snapshot&&tr.snapshot.val();
+  if(tr.committed&&v&&v.usedAt===stamp&&v.usedBy===P.key){supportAudit(t,'دخول دعم (استُهلك الإذن)',{requestAt:v.ts});start(P.key,P,t);return}
+  const cur=v||(await db.ref('support_requests/'+t).once('value')).val();
+  if(!cur)return toast('طلب الدعم غير موجود');
+  if(cur.status==='open'&&!cur.usedAt&&stamp>(cur.ts||0)+SUP_TTL){
+    await db.ref('support_requests/'+t).update({status:'expired'});supportAudit(t,'انتهت صلاحية إذن الدعم',{requestAt:cur.ts});
+    return toast('انتهت صلاحية طلب الدعم (24 ساعة). يجب أن يرسل المستخدم طلباً جديداً');
+  }
+  supportAudit(t,'محاولة دخول دعم مرفوضة (الإذن مستهلك)',{status:cur.status});
+  toast('تم استهلاك إذن الدخول لهذا الطلب؛ يجب أن يرسل المستخدم طلب دعم جديداً');
 }
 async function endSupport(){if(!navigator.onLine)return toast(NEEDNET);
-  await db.ref('support_requests/'+U.uid).update({status:'done'});
-  start(P.key,P);
+  const t=U.uid;await db.ref('support_requests/'+t).update({status:'done',endedAt:Date.now()});
+  supportAudit(t,'إنهاء جلسة الدعم');start(P.key,P);
+}
+async function userEndSupport(){if(!navigator.onLine)return toast(NEEDNET);if(!P||P.as)return;
+  const r=SR[U.uid];if(!r||r.status!=='active')return;
+  await db.ref('support_requests/'+U.uid).update({status:'done',endedBy:'user',endedAt:Date.now()});
+  uaudit('أنهى المستخدم جلسة الدعم',U.uid);toast('تم إنهاء جلسة الدعم');
 }
 async function doneSupport(k){if(!navigator.onLine)return toast(NEEDNET);await db.ref('support_requests/'+k).update({status:'done'})}
 /* ---------- واجهة الحركات: بطاقات بصف واحد + دفتر مختصر قابل للتوسيع ---------- */
