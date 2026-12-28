@@ -133,3 +133,7 @@ html{-webkit-text-size-adjust:100%}body{overflow-x:hidden}canvas,svg{max-width:1
 .auth-links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;font-size:13px;color:var(--mut)}
 .auth-links a{color:var(--gold);text-decoration:none;font-weight:600}
 @media(max-width:640px){.authf{padding:24px 18px;max-width:100%}}
+
+/* حقل السبب في النوافذ الداخلية */
+#mbody textarea{width:100%;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);color:var(--tx);font:inherit;resize:vertical;min-height:84px;box-sizing:border-box}
+#mbody textarea:focus{outline:none;border-color:var(--gold)}
